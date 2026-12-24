@@ -1,0 +1,51 @@
+# Set REPO and BRANCH here or in an untracked .env beside this file.
+x-base: &base
+  build: .
+  restart: unless-stopped
+  init: true
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-source: &source
+  REPO: "${REPO:-OWNER/REPO}"
+  BRANCH: "${BRANCH:-main}"
+  POLL_SECONDS: "${POLL_SECONDS:-300}"
+
+services:
+  sync:
+    <<: *base
+    command: ["sync"]
+    environment: *source
+    volumes:
+      - mirror:/mirror
+      - ./secrets:/run/leanharbor:ro
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 100
+
+  verify:
+    <<: *base
+    command: ["verify"]
+    depends_on: [sync]
+    environment:
+      <<: *source
+      LEAN_NUM_THREADS: "2"
+      STRICT: "${STRICT:-yes}"
+      MATHLIB_CACHE: "${MATHLIB_CACHE:-auto}"
+      TARGETS: "${TARGETS:-}"
+      TIMEOUT_SECONDS: "${TIMEOUT_SECONDS:-7200}"
+    volumes:
+      - mirror:/mirror:ro
+      - work:/data
+    mem_limit: 8g
+    cpus: 2.0
+    pids_limit: 512
+
+volumes:
+  mirror:
+  work:

@@ -1,0 +1,14 @@
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git curl python3 build-essential zstd libgmp-dev libuv1-dev pkg-config && \
+    rm -rf /var/lib/apt/lists/*
+RUN useradd -m -u 10001 checker && install -d -o checker -g checker /mirror /data
+ENV PATH="/opt/elan/bin:${PATH}" ELAN_HOME=/data/elan HOME=/home/checker PYTHONUNBUFFERED=1 GIT_TERMINAL_PROMPT=0
+RUN curl -fsSL --retry 3 https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz -o /tmp/elan.tar.gz && \
+    echo '797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4  /tmp/elan.tar.gz' | sha256sum -c - && \
+    tar xzf /tmp/elan.tar.gz -C /tmp && ELAN_HOME=/opt/elan /tmp/elan-init -y --no-modify-path --default-toolchain none && \
+    chmod 755 /opt/elan /opt/elan/bin && rm /tmp/elan-init /tmp/elan.tar.gz
+WORKDIR /home/checker
+COPY harbor.py /opt/harbor.py
+RUN chmod 644 /opt/harbor.py
+USER checker
+ENTRYPOINT ["python3", "/opt/harbor.py"]

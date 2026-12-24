@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local LeanHarbor credentials
+/secrets/*
+!/secrets/README.md
+/github-token.txt
