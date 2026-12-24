@@ -38,7 +38,7 @@ class TestAudit(unittest.TestCase):
                     "declarations": {"theorems": []},
                 }))
             elif fail:
-                raise subprocess.CalledProcessError(1, cmd)
+                raise subprocess.CalledProcessError(fail, cmd)
 
         available, fail = False, False
         report = run_audit(self.work, fake_check)
@@ -51,11 +51,12 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertEqual(run_audit(self.work, fake_check)["leanchecker"], "passed")
         self.assertEqual(calls[-1], ("lake", "env", "leanchecker", "A", "Other"))
-        fail = True
+        fail = 139
         report = run_audit(self.work, fake_check)
         self.assertFalse(report["ok"])
         self.assertEqual(report["leanchecker"], "failed")
         self.assertTrue(report["errors"])
+        self.assertEqual(report["leanchecker_exit_code"], 139)
 
     @unittest.skipUnless(os.getenv("TEST_LEAN") == "1", "set TEST_LEAN=1 for real Lean")
     def test_compiled_theorems_across_modules(self):

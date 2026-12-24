@@ -10,27 +10,35 @@ LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 
 
 ## 2. 在本地 Codex 电脑上一键注册
 
-确认电脑已安装 Python 3.11 以上版本和 Codex CLI，能在终端执行 `codex mcp list`。将可信版本的 `leanharbor_client.py` 放在固定目录中，避免使用会被其他人改写的脚本路径。进入该目录后，按系统选择一条命令。
+**已注册的桌面用户升级 v0.5.1** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup。运行 ID 轮询修复也支持 v0.5.0 NAS。
+
+**首次连接桌面端** 只需 Python 3.11 以上版本，无需安装 Codex CLI。将可信版本的脚本放在固定目录中，避免使用会被其他人改写的脚本路径。进入该目录后，按系统选择一条命令。
 
 **macOS 或 Linux**
 
 ```bash
-python3 leanharbor_client.py setup
+python3 leanharbor_client.py setup --desktop
 ```
+
+使用 uv 时也可运行 `uv run --no-project leanharbor_client.py setup --desktop`。
 
 **Windows PowerShell**
 
 ```powershell
-py -3 .\leanharbor_client.py setup
+py -3 .\leanharbor_client.py setup --desktop
 ```
 
 1. 输入 NAS 局域网地址。单独输入 `192.168.1.20` 会连接 `http://192.168.1.20:8787`。自定义端口可写为 `192.168.1.20:9988`。使用 HTTPS 时输入完整根地址，例如 `https://leanharbor.example.org`，不加 `/api` 或子路径。
-2. 按提示输入刚才设置的 `API_TOKEN`，输入时屏幕不回显。客户端先检验网络和令牌，再调用 `codex mcp add` 注册服务。如果检测到已有的同名配置或本地连接文件，只有输入 `REPLACE` 才会继续覆盖，直接回车可取消。
-3. 用 `codex mcp get leanharbor` 检查注册结果。在同一系统账户、同一 Codex 配置目录下新开会话，尝试让 Codex 调用 `leanharbor_projects`。如果桌面应用还未发现新服务，退出并重新启动它。
+2. 按提示输入刚才设置的 `API_TOKEN`，输入时屏幕不回显。客户端会先验证连接，再将 MCP 注册到 `~/.codex/config.toml`。如果设置了 `CODEX_HOME`，则使用该目录的 `config.toml`。注册记录包含 Python 解释器和脚本的绝对路径。
+3. 完全退出并重新打开桌面应用，在「设置 → 插件 → MCP」确认 LeanHarbor 已启用。在同一电脑的本地会话中输入“调用 leanharbor_projects 列出监控分支”，确认能看到 NAS 上的项目。
 
-注册记录包含 Python 解释器和脚本的绝对路径。脚本移动后要重新运行 setup。令牌和站点地址仅保存在用户主目录的 `.leanharbor/client.json`，不会写入 Codex TOML 配置或仓库。此文件含明文凭据，请勿共享。macOS、Linux 使用目录权限 0700 和文件权限 0600。Windows 文件位于 `%USERPROFILE%\.leanharbor\client.json`，继承个人目录访问控制，请检查仅本人有权读取。停用时运行 `codex mcp remove leanharbor` 并移除个人连接文件，必要时在 NAS 端轮换令牌。
+若已存在相同注册或本地连接文件，输入 `REPLACE` 才会继续保存连接，直接回车可取消。桌面注册遇到同名但内容不同的配置会停止。移动脚本或更换解释器后，先在设置中核对并移除旧项，再运行 setup。
 
-下面的环境变量接入方法与 setup 二选一。已完成注册可直接跳到第 3 节。
+**使用 Codex CLI** 时，可省略 `--desktop`，由客户端调用 `codex mcp add` 注册，再用 `codex mcp get leanharbor` 检查。找不到 `codex` 命令时，setup 会自动使用桌面模式。
+
+令牌和站点地址仅保存在用户主目录的 `.leanharbor/client.json`，不会写入 Codex TOML 配置或仓库。此文件含明文凭据，请勿共享。macOS、Linux 使用目录权限 0700 和文件权限 0600。Windows 文件位于 `%USERPROFILE%\.leanharbor\client.json`，继承个人目录访问控制，请检查仅本人有权读取。停用时在桌面设置卸载此 MCP 或运行 `codex mcp remove leanharbor`，再移除个人连接文件，必要时在 NAS 端轮换令牌。
+
+下面的环境变量接入方法与 setup 二选一。已完成注册可直接查看工具表。
 
 ### 可选的环境变量接入方式
 
@@ -58,13 +66,19 @@ env_vars = ["LEANHARBOR_URL", "LEANHARBOR_TOKEN"]
 tool_timeout_sec = 90
 ```
 
-用 `codex mcp get leanharbor` 检查配置，重新打开 Codex 会话，先让它调用 `leanharbor_projects`。如果只看到服务器配置却无法列出仓库，检查客户端环境变量、NAS 网络和反向代理是否保留 Authorization 请求头。
+重启桌面应用或新开 CLI 会话，先让它调用 `leanharbor_projects`。如果只看到服务器配置却无法列出仓库，检查客户端环境变量、NAS 网络和反向代理是否保留 Authorization 请求头。
+
+### 查看自动验证或跟踪复验
+
+- **查看已有运行**。从 `leanharbor_projects` 取 `result.run_id` 或从 `leanharbor_history` 取 `runs[].id`，用 `leanharbor_report(id=运行ID)` 读取进度和日志。项目状态中的 `request` 字段用于标记配置版本，不能当作验证请求号。
+- **跟踪指定提交的复验**。保留 `leanharbor_verify` 返回的 `request` 请求号，用 `leanharbor_request(request=请求号, sha=完整提交号, wait=30)` 继续等待。只想查看现有进度时不要调用 verify，它会新建任务。
+- v0.5.1 的 `leanharbor_request` 也接受把运行 ID 填在 `request` 参数中。自动验证没有请求号，返回 `request=null`，可用 `run_id` 继续查询。若两个接口都没有这个 ID，客户端仍报告 404。
 
 | MCP 工具 | 参数 | 用途 |
 | --- | --- | --- |
 | `leanharbor_projects` | 无 | 查看受监控的仓库、分支和当前状态 |
 | `leanharbor_verify` | `repo`、`branch`、`sha`、可选 `wait` | 为已推送的完整提交重新验证，返回请求号 |
-| `leanharbor_request` | `request`、可选 `sha` 和 `wait` | 等待同一请求，并核对 SHA |
+| `leanharbor_request` | `request`、可选 `sha` 和 `wait` | 按请求号或运行 ID 等待，并核对 SHA |
 | `leanharbor_history` | 可选 `repo`、`branch`、`sha` 前缀、`state`、`limit`、`offset` | 分页查询历史，limit 最大 100 |
 | `leanharbor_report` | `id`、可选 `full` | 用运行 ID 查询日志、文件位置、错误和审计结果 |
 

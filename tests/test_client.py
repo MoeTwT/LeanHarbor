@@ -1,20 +1,21 @@
 """End-to-end stdio and CLI tests against a loopback API, with no GitHub or NAS."""
-from contextlib import redirect_stdout
-from io import StringIO
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
+import time
+import tomllib
 import unittest
-from urllib.parse import parse_qs, urlsplit
+from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from leanharbor_client import Client, ClientError, execute, settings_path, setup
-
 
 SCRIPT = Path(__file__).resolve().parents[1] / "leanharbor_client.py"
 SHA = "1a" * 20
@@ -35,6 +36,8 @@ class LocalAPI(BaseHTTPRequestHandler):
             self.send_header("Location", "/api/other")
             self.end_headers()
             return
+        elif url.path not in self.server.replies:
+            code, result = 404, {"error": "Record not found"}
         else:
             code, result = 200, self.server.replies[url.path]
         self.send_response(code)
@@ -74,11 +77,58 @@ class TestClient(unittest.TestCase):
         threading.Thread(target=self.api.serve_forever, args=(0.02,), daemon=True).start()
 
     def cli(self, *args, code=0, payload=""):
-        result = subprocess.run([sys.executable, str(SCRIPT), *args], input=payload,
+        result = subprocess.run([sys.executable, str(SCRIPT), *args], check=False, input=payload,
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, code, result.stderr)
         self.assertNotIn(TOKEN, result.stdout + result.stderr)
         return result
+
+    def test_desktop_without_cli(self):
+        from leanharbor_client import main
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        config = home / ".codex" / "config.toml"
+        config.parent.mkdir()
+        original = b'# keep me\n[mcp_servers.other]\ncommand = "other"'
+        config.write_bytes(original)
+        url = os.environ["LEANHARBOR_URL"]
+        self.enterContext(patch.dict(os.environ, {
+            "HOME": str(home), "USERPROFILE": str(home), "CODEX_HOME": "",
+            "LEANHARBOR_URL": "", "LEANHARBOR_TOKEN": "", "PATH": "",
+        }))
+        self.enterContext(patch("leanharbor_client.codex", side_effect=AssertionError))
+        with patch("sys.argv", ["bridge", "setup"]), patch("builtins.input", return_value=url), \
+                patch("getpass.getpass", return_value=TOKEN), redirect_stdout(StringIO()):
+            self.assertEqual(main(), 0)
+        self.assertTrue(config.read_bytes().startswith(original))
+        self.assertNotIn(TOKEN, config.read_text())
+        entry = tomllib.loads(config.read_text())["mcp_servers"]["leanharbor"]
+        req = {"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"leanharbor_projects"}}
+        result = subprocess.run([entry["command"], *entry["args"]], check=True, capture_output=True,
+                                text=True, input=json.dumps(req)+"\n", timeout=10)
+        self.assertIn("example/lean", result.stdout)
+        self.assertNotIn(TOKEN, result.stdout + result.stderr)
+        with patch("builtins.input", side_effect=["REPLACE", url]), \
+                patch("getpass.getpass", return_value=TOKEN), redirect_stdout(StringIO()):
+            setup(desktop=True)
+        self.assertEqual(config.read_text().count("[mcp_servers.leanharbor]"), 1)
+
+    def test_desktop_preserves_conflicts_and_rejects_failed_auth(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(Path, "home", return_value=home))
+        self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(home)}))
+        config = home / "config.toml"
+        for old in ('[mcp_servers.leanharbor]\ncommand="existing"', "invalid toml"):
+            config.write_text(old)
+            with self.assertRaises(ClientError):
+                setup(desktop=True)
+            self.assertEqual(config.read_text(), old)
+        config.unlink()
+        with patch("builtins.input", return_value=os.environ["LEANHARBOR_URL"]), \
+                patch("getpass.getpass", return_value="z"*32), redirect_stdout(StringIO()), \
+                self.assertRaises(ClientError):
+            setup(desktop=True)
+        self.assertFalse(config.exists())
+        self.assertFalse(settings_path().exists())
 
     def test_setup_and_credentials(self):
         home = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -103,9 +153,8 @@ class TestClient(unittest.TestCase):
         path = settings_path()
         self.assertEqual(json.loads(path.read_text()), {"url": address, "token": TOKEN})
         self.assertEqual(Client().projects()[0]["repo"], "example/lean")
-        with patch.dict(os.environ, {"LEANHARBOR_URL": "http://another.invalid"}):
-            with self.assertRaises(ClientError):
-                Client()
+        with patch.dict(os.environ, {"LEANHARBOR_URL": "http://another.invalid"}), self.assertRaises(ClientError):
+            Client()
         with patch.dict(os.environ, {"LEANHARBOR_TOKEN": "z" * 32}):
             self.assertEqual(Client().token, "z" * 32)
         if os.name != "nt":
@@ -123,9 +172,9 @@ class TestClient(unittest.TestCase):
             setup()
         self.assertEqual(cmd.call_count, 1)
         with patch("builtins.input", side_effect=["REPLACE", os.environ["LEANHARBOR_URL"]]), \
-                patch("getpass.getpass", return_value="z" * 32), redirect_stdout(StringIO()):
-            with self.assertRaises(ClientError):
-                setup()
+                patch("getpass.getpass", return_value="z" * 32), redirect_stdout(StringIO()), \
+                self.assertRaises(ClientError):
+            setup()
         self.assertEqual(cmd.call_count, 2)
         self.assertFalse(settings_path().exists())
 
@@ -154,6 +203,72 @@ class TestClient(unittest.TestCase):
         self.ticket["sha"] = "a" * 40
         self.cli(*args, code=2)
         self.cli("request", "job1", "--sha", SHA, code=2)
+
+    def test_automatic_run_id_over_mcp(self):
+        self.report.update(request=None, state="FAIL")
+        message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": "leanharbor_request", "arguments": {"request": "run1", "sha": SHA}}}
+        response = json.loads(self.cli("mcp", payload=json.dumps(message)).stdout)["result"]
+        self.assertFalse(response["isError"])
+        data = json.loads(response["content"][0]["text"])
+        self.assertIsNone(data["request"])
+        self.assertEqual(data["run_id"], "run1")
+        self.assertEqual(data["state"], "FAIL")
+        self.assertEqual(data["report"]["id"], data["run_id"])
+        self.assertEqual(len(data["report"]["log"]), 8192)
+        self.assertEqual([item[:2] for item in self.api.calls],
+                         [("GET", "/api/requests/run1"), ("GET", "/api/history/run1")])
+        with self.assertRaisesRegex(ClientError, "SHA mismatch"):
+            Client().request("run1", sha="e" * 40)
+        self.report["id"] = "other"
+        with self.assertRaisesRegex(ClientError, "ID mismatch"):
+            Client().request("run1")
+
+    def test_poll_running_automatic_run_to_completion(self):
+        self.report.update(request=None, state="RUNNING")
+        with patch("leanharbor_client.time", wraps=time) as clock:
+            clock.sleep.side_effect = lambda n: self.report.update(state="PASS")
+            data = Client().request("run1", sha=SHA, wait=5)
+        self.assertEqual(data["state"], "PASS")
+        self.assertEqual(data["report"]["sha"], SHA)
+        self.assertEqual([c[1] for c in self.api.calls],
+                         ["/api/requests/run1", "/api/history/run1", "/api/history/run1"])
+        self.report["state"] = "RUNNING"
+        timed_out = json.loads(self.cli("request", "run1", "--wait", "1", code=3).stdout)
+        self.assertEqual(timed_out, {"timed_out": True, "request": None, "run_id": "run1", "sha": SHA})
+        self.assertTrue(all(call[0] == "GET" for call in self.api.calls))
+
+    def test_run_id_resolves_explicit_ticket_and_requires_consistent_report(self):
+        data = Client().request("run1", sha=SHA)
+        self.assertEqual(data["request"], "job1")
+        self.assertEqual(data["state"], "PASS")
+        self.ticket["run_id"] = "other"
+        with self.assertRaisesRegex(ClientError, "ID mismatch"):
+            Client().request("run1")
+        self.ticket.update(run_id="run1", sha="e"*40)
+        with self.assertRaisesRegex(ClientError, "SHA mismatch"):
+            Client().request("run1")
+        self.ticket.update(sha=SHA, state="FAIL")
+        with self.assertRaisesRegex(ClientError, "does not match"):
+            Client().request("run1")
+
+    def test_fallback_only_for_unknown_ticket(self):
+        with self.assertRaisesRegex(ClientError, "HTTP 404"):
+            Client().request("unknown")
+        self.assertEqual([c[1] for c in self.api.calls], ["/api/requests/unknown", "/api/history/unknown"])
+        self.api.calls.clear()
+        with patch.dict(os.environ, {"LEANHARBOR_TOKEN": "x"*32}), self.assertRaisesRegex(ClientError, "401"):
+            Client().request("run1")
+        self.assertEqual(len(self.api.calls), 1)
+        with patch.object(Client, "api", side_effect=ClientError("network")) as call:
+            with self.assertRaisesRegex(ClientError, "network"):
+                Client().request("run1")
+            call.assert_called_once()
+        self.api.calls.clear()
+        del self.api.replies["/api/requests/job1"]
+        with self.assertRaisesRegex(ClientError, "HTTP 404"):
+            Client().verify("example/lean", "main", SHA, wait=1)
+        self.assertEqual([c[1] for c in self.api.calls], ["/api/verify", "/api/requests/job1"])
 
     def test_timed_out_poll_does_not_resubmit(self):
         self.ticket["state"] = "RUNNING"
@@ -192,6 +307,7 @@ class TestClient(unittest.TestCase):
         replies = [json.loads(line) for line in self.cli("mcp", payload=wire).stdout.splitlines()]
         self.assertEqual([x["id"] for x in replies], [1, 2, 3, 4, 5])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
+        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.5.1")
         self.assertEqual(len(replies[1]["result"]["tools"]), 5)
         self.assertIn("example/lean", replies[2]["result"]["content"][0]["text"])
         self.assertEqual(json.loads(replies[3]["result"]["content"][0]["text"])["state"], "PASS")
@@ -231,7 +347,7 @@ class TestClientDashboard(unittest.TestCase):
         threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
         project = dashboard.normalize({"repo": env["REPO"]})
         dashboard.save([project])
-        worker = Harbor(env | {"REQUEST": project["request"]}, root, root)
+        worker = Harbor(env | {"REQUEST": project["request"]}, root / "mirror", root)
         client = Client()
         self.assertEqual(client.projects()[0]["repo"], env["REPO"])
         ticket = client.verify(env["REPO"], env["BRANCH"], earlier)["request"]
@@ -250,3 +366,15 @@ class TestClientDashboard(unittest.TestCase):
         self.assertEqual(result["report"]["diagnostics"][0]["line"], 3)
         history = client.history(repo=env["REPO"], branch="main", sha=earlier)
         self.assertEqual(history["runs"][0]["id"], result["run_id"])
+        self.assertEqual(client.request(result["run_id"], sha=earlier)["request"], ticket)
+        worker.build = lambda sha: None
+        self.assertTrue(worker.verify_once())
+        automatic = client.history(limit=1)["runs"][0]
+        self.assertIsNone(automatic["request"])
+        alias = client.api("requests/" + automatic["id"], resolve_run=True)
+        self.assertEqual(alias["kind"], "run")
+        self.assertEqual(alias["run_id"], automatic["id"])
+        result = client.request(automatic["id"], sha=automatic["sha"])
+        self.assertEqual(result["state"], "PASS")
+        self.assertEqual(result["report"]["id"], automatic["id"])
+        self.assertIsNone(result["request"])

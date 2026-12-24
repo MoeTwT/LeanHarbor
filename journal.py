@@ -88,10 +88,15 @@ class Journal:
                        (project, sha, ticket))
         return {"request": ticket, "sha": sha}
 
-    def ticket(self, ticket):
+    def ticket(self, ticket, *, resolve_run=False):
         with self.db() as db:
             row = db.execute("SELECT state,sha,run_id,error FROM jobs WHERE request=?", (ticket,)).fetchone()
             if not row:
+                if resolve_run:
+                    run = db.execute("SELECT id AS run_id,sha,state,request FROM runs WHERE id=?",
+                                     (ticket,)).fetchone()
+                    if run:
+                        return dict(run) | {"kind": "run"}
                 return None
             result = dict(row)
             if result["state"] == "REQUESTED":
@@ -168,7 +173,7 @@ class Journal:
                 job = db.execute("""SELECT * FROM jobs WHERE project=? AND sha=?
                                     ORDER BY seq DESC LIMIT 1""", (worker.ident, tip)).fetchone()
                 if (not job or job["request"] or job["state"] != "FAIL" or job["attempt"] >= 3
-                        or job["due"] > time.time()):
+                        or job["due"] < 0 or job["due"] > time.time()):
                     return None
             run_id = secrets.token_hex(16)
             db.execute("""UPDATE jobs SET state='RUNNING',attempt=attempt+1,run_id=? WHERE seq=?""",
@@ -195,8 +200,10 @@ class Journal:
                           diagnostics=?,summary=? WHERE id=?""",
                        (state, int(time.time()), elapsed, log, report, json.dumps(details),
                         summary[:500], run_id))
+            # A checker crash is terminal for this job. A manual retry creates a new job.
+            crashed = (audit or {}).get("leanchecker_exit_code") in (139, -11)
             db.execute("UPDATE jobs SET state=?,due=? WHERE run_id=?",
-                       (state, time.time() + 300, run_id))
+                       (state, -1 if crashed else time.time() + 300, run_id))
 
     def history(self, params):
         values, clauses = [], []

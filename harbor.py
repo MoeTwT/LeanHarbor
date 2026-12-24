@@ -2,6 +2,8 @@
 
 import argparse
 import codecs
+from contextlib import ExitStack
+import errno
 from functools import lru_cache
 import hashlib
 import json
@@ -18,36 +20,68 @@ import audit
 import checks
 import credentials
 from journal import Journal
+from transfer import Transfer
 
 
 def log(*args):
     print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), *args, flush=True)
 
 
-def stream(proc, timeout, output):
+def stream(proc, timeout, output, terminal=None, transfer=None):
     """Drain both output streams even for progress updates without a newline."""
     deadline = time.monotonic() + timeout
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     with selectors.DefaultSelector() as selector:
-        selector.register(proc.stdout, selectors.EVENT_READ)
+        source = terminal if terminal is not None else proc.stdout.fileno()
+        selector.register(source, selectors.EVENT_READ)
         while True:
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or not selector.select(remaining):
+            if remaining <= 0:
                 raise sp.TimeoutExpired(proc.args, timeout)
-            chunk = os.read(proc.stdout.fileno(), 16384)
-            output(decoder.decode(chunk, final=not chunk))
+            if not selector.select(min(remaining, 1) if transfer else remaining):
+                if transfer:
+                    transfer.tick()
+                continue
+            try:
+                chunk = os.read(source, 16384)
+            except OSError as exc:
+                # Linux signals EOF with EIO after the last PTY slave closes.
+                if terminal is None or exc.errno != errno.EIO:
+                    raise
+                chunk = b""
+            text = decoder.decode(chunk, final=not chunk)
+            if transfer:
+                transfer.feed(text)
+            output(text)
             if not chunk:
                 break
     proc.wait(timeout=max(0, deadline - time.monotonic()))
 
 
-def run(*command, cwd=None, capture=False, timeout=180, output=None):
-    with sp.Popen(command, cwd=cwd, text=True, start_new_session=True,
-                  stderr=sp.STDOUT if output else None,
-                  stdout=sp.PIPE if capture or output else None) as proc:
+def run(*command, cwd=None, capture=False, timeout=180, output=None, transfer=None):
+    with ExitStack() as stack:
+        master = slave = env = None
+        if transfer and transfer.kind == "lean":
+            # Elan suppresses byte counters on pipes. Give only lean --version
+            # a terminal for output. No input, extra network probe or new download.
+            try:
+                master, slave = os.openpty()
+            except OSError:
+                pass  # No devpts: preserve the download and show unknown totals.
+            else:
+                stack.callback(os.close, master)
+                env = dict(os.environ, TERM="xterm")
+        try:
+            proc = stack.enter_context(sp.Popen(
+                command, cwd=cwd, text=True, start_new_session=True, env=env,
+                stderr=sp.STDOUT if output else None,
+                stdout=slave if slave is not None else (sp.PIPE if capture or output else None)))
+        finally:
+            if slave is not None:
+                os.close(slave)
         try:
             if output:
-                stream(proc, timeout, output)
+                stream(proc, timeout, output, master, transfer)
             else:
                 out, _ = proc.communicate(timeout=timeout)
         except BaseException:
@@ -149,6 +183,8 @@ class Harbor:
         self.attempts = 0
         self.journal = Journal(env.get("JOURNAL_ROOT", env.get("REPORT_ROOT", mirror_root)))
         self.checker = env.get("LEANCHECKER", "auto")
+        if self.checker not in ("auto", "yes", "no"):
+            raise ValueError("Expected LEANCHECKER=auto|yes|no")
         self.run_id = None
 
     def sync_once(self):
@@ -253,8 +289,11 @@ class Harbor:
 
     def stage(self, name, state="RUNNING"):
         self.journal.stage(self.run_id, name)
+        self.progress(name, state)
+
+    def progress(self, name, state="RUNNING", download=None):
         record(self.result, state, self.last, request=self.request, stage=name, run_id=self.run_id,
-               started=self.started, attempt=self.attempts)
+               started=self.started, attempt=self.attempts, leanchecker=self.checker, download=download)
 
     def build(self, sha):
         self.checkout(sha)
@@ -270,7 +309,11 @@ class Harbor:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Build deadline exceeded")
-            run(*cmd, cwd=self.work, timeout=remaining, output=self.append)
+            meter = None
+            if step in ("toolchain", "cache"):
+                meter = Transfer(step, lambda data: self.progress(step, download=data))
+                meter.tick()
+            run(*cmd, cwd=self.work, timeout=remaining, output=self.append, transfer=meter)
 
         check("lean", "--version")
         fetch_mathlib(self.work, self.cache, check)
@@ -282,6 +325,7 @@ class Harbor:
         self.stage("audit")
         self.audit = audit.run_audit(self.work, check, self.checker)
         report = self.audit
+        report["leanchecker_mode"] = self.checker
         if self.checks:
             report["checks"] = [dict(command=shlex.join(argv), state="SKIP") for argv in self.checks]
         self.append(f"Audit: {report['theorem_count']} theorems, {report['unfinished_count']} "
@@ -378,6 +422,8 @@ def from_project(project):
     for key in ("repo", "branch", "targets", "checks", "strict", "mathlib_cache", "poll_seconds", "request"):
         if key in project:
             env[key.upper()] = str(project[key])
+    if project.get("leanchecker", "inherit") != "inherit":
+        env["LEANCHECKER"] = project["leanchecker"]
     worker = Harbor(env)
     worker.credential_key = project.get("_credential", "")
     worker.no_legacy = project.get("no_legacy", False)

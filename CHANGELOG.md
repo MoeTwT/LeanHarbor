@@ -1,5 +1,13 @@
 # LeanHarbor milestones
 
+## 0.5.1
+
+- Choose English or Simplified Chinese from the header. The dashboard saves your choice locally.
+- Set kernel replay per monitored branch. Existing configurations inherit the verifier setting. A leanchecker crash with exit code 139 or -11 records a failure without automatic retries.
+- Watch Lean toolchain and Mathlib cache downloads, including speed, estimated time when available and a stall warning.
+- Update the local MCP script for desktop registration without the Codex CLI and polling by either run ID or request ticket. Keep its existing path and restart the app.
+- Upgrade the three services together with the same project name, credentials, network binding and volumes.
+
 ## 0.5.0
 
 - Manage GitHub credentials in the repository editor, with a separate volume shared only by web and sync.

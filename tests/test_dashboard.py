@@ -80,6 +80,23 @@ class TestDashboard(unittest.TestCase):
         self.assertEqual(self.request("state")["projects"][0]["targets"], "Foo")
         self.assertEqual(len(json.loads(self.path.read_text())), 1)
 
+    def test_checker_overrides(self):
+        self.login()
+        first = self.request("add", {"repo": "Test/A", "leanchecker": "no"})
+        self.request("add", {"repo": "Test/A", "branch": "dev", "leanchecker": "yes"})
+        self.request("add", {"repo": "Test/B", "leanchecker": "invalid"}, code=400)
+        self.request("edit", first | {"repo": "Test/A", "targets": "Lib"})
+        rows = self.request("state")["projects"]
+        self.assertEqual([r["leanchecker"] for r in rows], ["no", "yes"])
+        entries = json.loads(self.path.read_text())
+        with patch.dict(os.environ, LEANCHECKER="yes"):
+            self.assertEqual(dashboard.from_project(entries[0]).checker, "no")
+            self.assertEqual(dashboard.from_project(entries[0] | {"leanchecker": "auto"}).checker, "auto")
+            del entries[0]["leanchecker"]
+            self.path.write_text(json.dumps(entries))
+            self.assertEqual(self.request("state")["projects"][0]["leanchecker"], "inherit")
+            self.assertEqual(dashboard.from_project(entries[0]).checker, "yes")
+
     def test_log_scope_and_limits(self):
         self.login()
         first = self.request("add", {"repo": "Test/One"})["id"]

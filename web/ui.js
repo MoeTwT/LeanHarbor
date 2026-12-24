@@ -23,15 +23,24 @@ const icons = {
 const icon = name => '<svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" fill="none" aria-hidden="true"><path d="'+icons[name]+'"/></svg>';
 document.querySelectorAll('[data-icon]').forEach(el => el.insertAdjacentHTML('afterbegin',icon(el.dataset.icon)));
 const esc = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-const names = {INTERRUPTED:'已中断',PASS:'已通过',FAIL:'验证失败',RUNNING:'验证中',PAUSED:'已暂停',ERROR:'同步失败',STALE:'同步超时',PENDING:'排队中',WAIT:'等待同步'};
-const stages = [['checkout','检出代码'],['toolchain','Lean 环境'],['cache','依赖检查'],['targets','检查目标'],['build','构建验证'],['audit','证明审计'],['done','已完成']];
+const names = {
+  INTERRUPTED:tr('已中断','Interrupted'),PASS:tr('已通过','Passed'),FAIL:tr('验证失败','Failed'),
+  RUNNING:tr('验证中','Running'),PAUSED:tr('已暂停','Paused'),ERROR:tr('同步失败','Sync failed'),
+  STALE:tr('同步超时','Sync timeout'),PENDING:tr('排队中','Queued'),WAIT:tr('等待同步','Awaiting sync')
+};
+const stages = [
+  ['checkout',tr('检出代码','Checkout')],['toolchain',tr('Lean 环境','Toolchain')],['cache',tr('依赖检查','Dependencies')],
+  ['targets',tr('检查目标','Targets')],['build',tr('构建验证','Build')],['audit',tr('证明审计','Audit')],['done',tr('已完成','Done')]
+];
 const checkProgress = stage => /^checks:(\d+\/\d+)$/.exec(stage)?.[1];
 const checkLines = text => (text||'').split('\n').filter(line=>line.trim()).length;
+const checkerModes = {inherit:tr('继承容器设置','Container default'),auto:tr('自动','Auto'),yes:tr('强制开启','Required'),no:tr('关闭','Off')};
+const attemptLabel = n => tr('第 '+n+' 次验证','Attempt '+n);
 const problem = p => ['FAIL','ERROR','STALE'].includes(p.state);
-const badge = p => '<span class="badge '+esc(p.state)+'"><i></i>'+esc(names[p.state] || '未知')+'</span>';
+const badge = p => '<span class="badge '+esc(p.state)+'"><i></i>'+esc(names[p.state] || tr('未知','Unknown'))+'</span>';
 const short = sha => sha ? sha.slice(0,8) : '—';
-const fmt = sec => new Date(sec*1000).toLocaleTimeString('zh-CN',{hour12:false});
-const elapsed = sec => sec < 60 ? sec+' 秒' : Math.floor(sec/60)+' 分 '+sec%60+' 秒';
+const fmt = sec => new Date(sec*1000).toLocaleTimeString(tr('zh-CN','en-GB'),{hourCycle:'h23'});
+const elapsed = sec => sec < 60 ? sec+tr(' 秒','s') : Math.floor(sec/60)+tr(' 分 ','m ')+sec%60+tr(' 秒','s');
 let rows=[], selected='', timer, sequence=0, editing='', toastTimer, raw='', rendered=null;
 const current = () => rows.find(p=>p.id===selected);
 const toggle = (el,on) => el.setAttribute('aria-pressed',String(on));
@@ -49,8 +58,8 @@ function lock(message='') {
 async function post(action, data={}) {
   const res=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-LeanHarbor':'1'},body:JSON.stringify(data)});
   const result=await res.json();
-  if(res.status===401 && action!=='login') lock('登录已过期，请重新登录');
-  if(!res.ok) throw Error(result.error || '请求失败，请重试');
+  if(res.status===401 && action!=='login') lock(tr('登录已过期，请重新登录','Session expired. Sign in again.'));
+  if(!res.ok) throw Error(localizeError(result.error) || tr('请求失败，请重试','Request failed. Please try again.'));
   return result;
 }
 async function refresh() {
@@ -60,26 +69,28 @@ async function refresh() {
     const res=await fetch('/api/state?id='+encodeURIComponent(id),{signal:AbortSignal.timeout(10000)});
     const data=await res.json();
     if(seq!==sequence) return;
-    if(!res.ok) return lock(data.error);
+    if(!res.ok) return lock(localizeError(data.error));
     $('nav').hidden=false; $('login').hidden=true; $('session').hidden=false; document.querySelector('main').hidden=false;
-    $('online').innerHTML='<i></i> 实时更新'; $('online').className='';
+    $('online').innerHTML='<i></i> '+tr('实时更新','Live'); $('online').className='';
     rows=data.projects;
     if(rows.length && !current()) { select(rows[0].id); return; }
-    $('updated').textContent='每 2 秒刷新 · 更新于 '+fmt(data.now);
+    $('updated').textContent=tr('每 2 秒刷新 · 更新于 ','Refreshes every 2 seconds · Updated ')+fmt(data.now);
     $('empty').hidden=!!rows.length; $('layout').hidden=!rows.length;
     renderSummary(); renderMetrics(data.metrics, data.now); renderList();
     if(current()) renderDetail(current(),data);
+    else $('transfer').hidden=true;
   } catch(e) {
     if(seq!==sequence) return;
-    $('online').textContent='连接中断 · 正在重试'; $('online').className='danger';
-    $('updated').textContent='连接中断，当前为上次获取的结果';
+    $('online').textContent=tr('连接中断 · 正在重试','Disconnected · Retrying'); $('online').className='danger';
+    $('transfer').hidden=true;
+    $('updated').textContent=tr('连接中断，当前为上次获取的结果','Disconnected. Showing the last available results.');
     if(document.querySelector('main').hidden) $('login').hidden=false;
   } finally {
     if(seq===sequence) timer=setTimeout(refresh,2000);
   }
 }
 function select(id) {
-  selected=id; rendered=null; raw=''; $('logs').textContent='读取日志…';
+  selected=id; rendered=null; raw=''; $('logs').textContent=tr('读取日志…','Loading logs…');
   toggle($('errors'),false); toggle($('follow'),true);
   if(current()) {
     renderList();
@@ -88,8 +99,8 @@ function select(id) {
   refresh();
 }
 function renderSummary() {
-  const items=[['repo','仓库分支',rows.length],['running','验证中',rows.filter(p=>p.state==='RUNNING').length],
-    ['pass','已通过',rows.filter(p=>p.state==='PASS').length],['fail','需要处理',rows.filter(problem).length]];
+  const items=[['repo',tr('仓库分支','Branches'),rows.length],['running',tr('验证中','Running'),rows.filter(p=>p.state==='RUNNING').length],
+    ['pass',tr('已通过','Passed'),rows.filter(p=>p.state==='PASS').length],['fail',tr('需要处理','Needs attention'),rows.filter(problem).length]];
   $('summary').innerHTML=items.map(([key,label,n])=>'<div><span class="tile '+key+'">'+icon(key)+'</span><section>'+label+'<b>'+n+'</b></section></div>').join('');
 }
 function renderList() {
@@ -97,36 +108,86 @@ function renderList() {
   const list=rows.filter(p=>(p.repo+' '+p.branch).toLowerCase().includes(query));
   $('count').textContent=rows.length;
   const html=list.map(p=>'<button class="repoItem '+(p.id===selected?'active':'')+'" data-id="'+esc(p.id)+'"><div><strong>'+esc(p.repo)+'</strong>'+badge(p)+'</div><small>'+icon('branch')+esc(p.branch)+'<code>'+esc(short(p.source.sha))+'</code></small></button>').join('');
-  if($('repos').innerHTML!==html) $('repos').innerHTML=html||'<p>没有匹配的仓库</p>';
+  if($('repos').innerHTML!==html) $('repos').innerHTML=html||'<p>'+tr('没有匹配的仓库','No matching repositories')+'</p>';
+}
+function byteSize(value) {
+  const units=['B','KiB','MiB','GiB','TiB'];
+  let index=0;
+  while(value>=1024 && index<units.length-1) { value/=1024; index++; }
+  return value.toFixed(index?1:0)+' '+units[index];
+}
+function renderTransfer(p) {
+  const r=p.result, d=r.download, panel=$('transfer');
+  const active=p.state==='RUNNING' && r.state==='RUNNING' && p.source.state==='SYNC';
+  const lean=d?.kind==='lean' && r.stage==='toolchain' && d.unit==='bytes';
+  const mathlib=d?.kind==='mathlib' && r.stage==='cache' && d.unit==='files';
+  panel.hidden=!active || !(lean || mathlib);
+  if(panel.hidden) return;
+  const phase=d.phase==='extracting'?tr('解压中','Extracting'):d.phase==='waiting'?tr('检查中','Checking'):tr('下载中','Downloading');
+  $('transferTitle').textContent=(lean?tr('Lean 工具链','Lean toolchain'):tr('Mathlib 缓存','Mathlib cache'))+' · '+phase;
+  const valid=n=>Number.isFinite(n) && n>=0;
+  const known=valid(d.current) && valid(d.total) && d.total>0 && d.current<=d.total;
+  const bar=$('transferBar');
+  if(known) {
+    bar.max=d.total;
+    bar.value=d.current;
+    const percent=Math.floor(d.current*1000/d.total)/10;
+    $('transferPercent').textContent=percent+'%';
+  } else {
+    bar.removeAttribute('value');
+    $('transferPercent').textContent='';
+  }
+  const parts=[];
+  const fileUnit=n=>tr(' 个文件',n===1?' file':' files');
+  if(valid(d.current)) {
+    if(lean) parts.push(byteSize(d.current)+(known?' / '+byteSize(d.total):''));
+    else parts.push((d.phase==='extracting'?tr('已解压 ','Extracted '):tr('已尝试 ','Attempted '))+d.current+(known?' / '+d.total:'')+fileUnit(known?d.total:d.current));
+  } else if(valid(d.total) && d.total>0) {
+    parts.push(tr('共 ','Total ')+(lean?byteSize(d.total):d.total+fileUnit(d.total)));
+  }
+  if(d.phase==='downloading' && !valid(d.total)) parts.push(tr('总量未知','Total unknown'));
+  if(mathlib && valid(d.success) && d.phase!=='extracting') parts.push(tr('成功 '+d.success+' 个',d.success+' succeeded'));
+  if(!d.stalled && valid(d.speed) && d.speed>0) {
+    parts.push(lean?byteSize(d.speed)+'/s':d.speed.toFixed(1)+tr(' 个/秒',' files/s'));
+  }
+  if(!d.stalled && known && valid(d.eta) && d.eta>0) parts.push(tr('预计剩余 ','ETA ')+elapsed(Math.ceil(d.eta)));
+  $('transferInfo').textContent=parts.join(' · ');
+  $('transferWarning').hidden=!d.stalled;
+  panel.classList.toggle('stalled',!!d.stalled);
 }
 function renderDetail(p,data) {
   const r=p.result, s=p.source;
   $('info').innerHTML='<h2>'+esc(p.repo)+'</h2>'+badge(p);
-  $('meta').innerHTML='<span>'+icon('branch')+esc(p.branch)+'</span><code>'+icon('commit')+esc(short(s.sha))+'</code><span>'+icon('clock')+(s.timestamp?'同步检查 '+fmt(s.timestamp):'尚未同步')+'</span>';
-  if(p.has_token) $('meta').insertAdjacentHTML('beforeend','<span class="credentialStatus">已配置分支令牌</span>');
+  $('meta').innerHTML='<span>'+icon('branch')+esc(p.branch)+'</span><code>'+icon('commit')+esc(short(s.sha))+'</code><span>'+icon('clock')+(s.timestamp?tr('同步检查 ','Last checked ')+fmt(s.timestamp):tr('尚未同步','Not synced yet'))+'</span>';
+  if(p.has_token) $('meta').insertAdjacentHTML('beforeend','<span class="credentialStatus">'+tr('已配置分支令牌','Branch token set')+'</span>');
+  const policy=checkerModes[p.leanchecker]||checkerModes.inherit;
+  const effective=p.state==='RUNNING' && checkerModes[r.leanchecker];
+  const note=effective && effective!==policy?tr('（本次'+effective+'）',' (this run: '+effective+')'):'';
+  $('meta').insertAdjacentHTML('beforeend','<span>'+tr('内核复检','Kernel replay')+' · '+esc(policy+note)+'</span>');
+  renderTransfer(p);
   const behind = r.sha && s.sha && r.sha!==s.sha;
   const pending = Math.max(0, (p.pending || 0) - (p.state==='RUNNING' ? 1 : 0));
   $('queue').hidden=!pending&&!behind;
-  const previousLabel=p.state==='RUNNING'?'正在验证 ':'当前日志对应 ';
-  $('queue').textContent=[behind?previousLabel+short(r.sha)+'，分支最新提交 '+short(s.sha):'',pending?pending+' 个提交等待验证':''].filter(Boolean).join(' · ');
-  $('pause').innerHTML=icon(p.paused?'play':'pause')+(p.paused?'恢复监控':'暂停监控');
+  const previousLabel=p.state==='RUNNING'?tr('正在验证 ','Verifying '):tr('当前日志对应 ','Logs for ');
+  $('queue').textContent=[behind?previousLabel+short(r.sha)+tr('，分支最新提交 ',', latest commit ')+short(s.sha):'',pending?pending+tr(' 个提交等待验证',pending===1?' commit queued':' commits queued'):''].filter(Boolean).join(' · ');
+  $('pause').innerHTML=icon(p.paused?'play':'pause')+(p.paused?tr('恢复监控','Resume monitoring'):tr('暂停监控','Pause monitoring'));
   $('run').disabled=p.paused||p.state==='RUNNING';
   const relevant=p.state==='RUNNING'||(!behind && ['FAIL','PASS'].includes(p.state));
   const flow=stages.filter(([key])=>key!=='done'
     && !(key==='targets' && p.targets) && !(key==='cache' && p.mathlib_cache==='no'));
   const checks=relevant && checkProgress(r.stage);
-  if(p.checks || checks) flow.push(['checks','自定义验证']);
+  if(p.checks || checks) flow.push(['checks',tr('自定义验证','Custom checks')]);
   const at=p.state==='PASS'?flow.length:relevant?flow.findIndex(([k])=>k===(checks?'checks':r.stage)):-1;
   $('stages').innerHTML=flow.map(([key,name],i)=>{
     const phase=i<at?'complete':i===at?(problem(p)?'failed':'busy'):'';
     return '<div class="'+phase+'"><span>'+(i<at?icon('check'):phase==='failed'?icon('close'):i+1)+'</span>'+name+'</div>';
   }).join('');
-  const previous=data.log && !relevant ? '上一轮验证日志 · '+short(r.sha)+' · '+(names[r.state]||'')+'\n' : '';
-  raw=((s.message?'ERROR  '+s.message+'\n\n':'')+previous+data.log).replace(/\x1b\[[0-9;?]*[a-zA-Z]/g,'').replace(/\r\n?/g,'\n');
+  const previous=data.log && !relevant ? tr('上一轮验证日志 · ','Previous run · ')+short(r.sha)+' · '+(names[r.state]||'')+'\n' : '';
+  raw=((s.message?'ERROR  '+s.message+'\n\n':'')+previous+data.log).replace(/\x1b(?:\[[0-9;?]*[a-zA-Z]|\(B)/g,'').replace(/\r\n?/g,'\n');
   const progress=[...raw.slice(Math.max(0,raw.lastIndexOf('\n$ '))).matchAll(/\[(\d+)\/(\d+)\]/g)].pop();
   const duration=relevant&&r.started ? elapsed(Math.max(0,(p.state==='RUNNING'?data.now:r.timestamp)-r.started)):'';
-  $('duration').textContent=(checks?'自定义验证 '+checks+' · ':p.state==='RUNNING'&&progress?'Lake '+progress[1]+'/'+progress[2]+' · ':'')+duration;
-  $('logsha').textContent=r.sha?'日志提交 '+short(r.sha)+' · 第 '+r.attempt+' 次验证':'暂无验证记录';
+  $('duration').textContent=(checks?tr('自定义验证 ','Custom checks ')+checks+' · ':p.state==='RUNNING'&&progress?'Lake '+progress[1]+'/'+progress[2]+' · ':'')+duration;
+  $('logsha').textContent=r.sha?tr('日志提交 ','Commit ')+short(r.sha)+' · '+attemptLabel(r.attempt):tr('暂无验证记录','No runs yet');
   if(raw!==rendered) renderLogs();
   if(s.message && pressed($('follow'))) $('terminal').scrollTop=0;
 }
@@ -146,13 +207,17 @@ function logMarkup(raw,only) {
     if(only&&i>context) return '';
     return '<span class="'+kind+'">'+esc(line)+'</span>\n';
   }).join('');
-  return content.trim()?content:only?'当前日志没有错误或警告':'等待验证日志…';
+  return content.trim()?content:only?tr('当前日志没有错误或警告','No errors or warnings in this log'):tr('等待验证日志…','Waiting for logs…');
 }
 async function mutate(action,data) {
   const result=await post(action,data);
   $('editor').close(); $('search').value='';
   select(action==='remove'?'':result.id);
-  toast(({add:'仓库已添加',edit:'设置已保存',pause:'已暂停后续任务',resume:'已恢复监控',remove:'已移除仓库',run:'已请求同步并重新验证'})[action]);
+  toast(({
+    add:tr('仓库已添加','Repository added'),edit:tr('设置已保存','Settings saved'),
+    pause:tr('已暂停后续任务','Future runs paused'),resume:tr('已恢复监控','Monitoring resumed'),
+    remove:tr('已移除仓库','Repository removed'),run:tr('已请求同步并重新验证','Sync and verification requested')
+  })[action]);
 }
 const repoName = value => value.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');
 const safeTransport = location.protocol==='https:' || ['localhost','127.0.0.1','[::1]'].includes(location.hostname);
@@ -166,17 +231,20 @@ function credentialStatus() {
   const input=$('githubToken');
   if(clear) input.value='';
   input.disabled=clear;
-  input.placeholder=configured?'留空保留，输入新令牌可替换':'github_pat_…';
-  $('tokenState').textContent=clear?'待删除':input.value?'待保存':configured?'已配置':project?.has_token?'更换仓库后不沿用':'可选';
+  input.placeholder=configured?tr('留空保留，输入新令牌可替换','Leave blank to keep the current token'):'github_pat_…';
+  $('tokenState').textContent=clear?tr('待删除','Pending removal')
+    :input.value?tr('待保存','Unsaved')
+    :configured?tr('已配置','Configured')
+    :project?.has_token?tr('更换仓库后不沿用','Token will not carry over'):tr('可选','Optional');
   $('tokenState').className=configured&&!clear?'credentialStatus':'';
 }
 function checkCount() {
   const count=checkLines($('checks').value);
-  $('checkCount').textContent=count?count+' 步':'可选';
+  $('checkCount').textContent=count?count+tr(' 步',count===1?' step':' steps'):tr('可选','Optional');
 }
 function validateChecks(text) {
-  if(text.length>8192 || checkLines(text)>64) throw Error('自定义验证最多 64 步，合计不超过 8192 个字符。');
-  if(/github_pat_|ghp_/i.test(text)) throw Error('验证步骤不能包含 GitHub 令牌。');
+  if(text.length>8192 || checkLines(text)>64) throw Error(tr('自定义验证最多 64 步，合计不超过 8192 个字符。','Custom checks allow up to 64 steps and 8,192 characters in total.'));
+  if(/github_pat_|ghp_/i.test(text)) throw Error(tr('验证步骤不能包含 GitHub 令牌。','Remove GitHub tokens from the verification steps.'));
 }
 let importing=0;
 $('importChecks').onclick=()=>$('checksFile').click();
@@ -187,12 +255,12 @@ $('checksFile').onchange=async e=>{
   const seq=++importing;
   $('formError').textContent='';
   try {
-    if(file.size>32768) throw Error('文件过大，请导入最多 8192 个字符的 UTF-8 文本。');
+    if(file.size>32768) throw Error(tr('文件过大，请导入最多 8192 个字符的 UTF-8 文本。','File too large. Import a UTF-8 text file of up to 8,192 characters.'));
     const text=(await file.text()).replace(/\r\n?/g,'\n').trim();
     if(seq!==importing || !$('editor').open) return;
-    if(!text || /[\u0000\ufffd]/.test(text)) throw Error('请使用非空的 UTF-8 文本文件。');
+    if(!text || /[\u0000\ufffd]/.test(text)) throw Error(tr('请使用非空的 UTF-8 文本文件。','Use a non-empty UTF-8 text file.'));
     validateChecks(text);
-    if($('checks').value.trim() && !confirm('用文件内容替换当前的验证步骤？')) return;
+    if($('checks').value.trim() && !confirm(tr('用文件内容替换当前的验证步骤？','Replace the current checks with the contents of this file?'))) return;
     $('checks').value=text;
     checkCount();
     $('checks').focus();
@@ -212,8 +280,9 @@ $('editor').onclose=()=>{
 };
 function editor(p) {
   editing=p?.id||''; $('settings').reset(); $('formError').textContent='';
-  $('formTitle').textContent=p?'编辑仓库':'添加仓库'; $('remove').hidden=!p;
+  $('formTitle').textContent=p?tr('编辑仓库','Edit repository'):tr('添加仓库','Add repository'); $('remove').hidden=!p;
   if(p) for(const el of $('settings').elements) if(el.name) el.value=p[el.name]??'';
+  $('settings').elements.leanchecker.value=p?.leanchecker || 'inherit';
   $('unsafeToken').hidden=safeTransport;
   $('credentials').open=false;
   $('extraChecks').open=!!p?.checks;
@@ -229,11 +298,11 @@ $('settings').onsubmit=async e=>{
   $('formError').textContent='';
   try {
     if([data.repo,data.branch,data.targets].some(value=>/(github_pat_|ghp_)[a-zA-Z0-9_]{20,}/.test(value)))
-      throw Error('请仅在「私有仓库令牌」中填写令牌。');
+      throw Error(tr('请仅在「私有仓库令牌」中填写令牌。','Enter tokens only in the private repository token field.'));
     validateChecks(data.checks);
     if(token && !data.clear_token) {
-      if(!/^(github_pat_|ghp_)[a-zA-Z0-9_]{20,250}$/.test(token)) throw Error('请使用 GitHub 个人访问令牌，建议创建只读的细粒度令牌。');
-      if(!safeTransport && !confirm('当前 HTTP 连接未加密，网络中的其他人可能读取你的 GitHub 令牌。确定继续发送？')) return;
+      if(!/^(github_pat_|ghp_)[a-zA-Z0-9_]{20,250}$/.test(token)) throw Error(tr('请使用 GitHub 个人访问令牌，建议创建只读的细粒度令牌。','Use a GitHub personal access token. We recommend a read-only, fine-grained token.'));
+      if(!safeTransport && !confirm(tr('当前 HTTP 连接未加密，网络中的其他人可能读取你的 GitHub 令牌。确定继续发送？','This HTTP connection is unencrypted. Others on the network could read your GitHub token. Send it anyway?'))) return;
       data.github_token=token;
     }
     $('saveProject').disabled=true;
@@ -241,7 +310,7 @@ $('settings').onsubmit=async e=>{
     credentialStatus();
     await mutate(editing?'edit':'add',{...data,id:editing});
   } catch(err) {
-    $('formError').textContent=err.message+(data.github_token?' 请重新输入令牌。':'');
+    $('formError').textContent=err.message+(data.github_token?tr(' 请重新输入令牌。',' Re-enter the token.'):'');
   } finally {
     $('saveProject').disabled=false;
   }
@@ -257,7 +326,7 @@ $('repos').onclick=e=>{const b=e.target.closest('button');if(b) select(b.dataset
 $('start').onclick=$('add').onclick=()=>editor();
 $('edit').onclick=()=>editor(current());
 document.querySelectorAll('.close').forEach(btn=>btn.onclick=()=>$('editor').close());
-$('remove').onclick=()=>{if(confirm('移除这个仓库的监控？正在运行的验证会完成，本地缓存和远程仓库将保留。')) mutate('remove',{id:editing}).catch(e=>toast(e.message));};
+$('remove').onclick=()=>{if(confirm(tr('移除这个仓库的监控？正在运行的验证会完成，本地缓存和远程仓库将保留。','Stop monitoring this repository? Active runs will finish. The local cache and remote repository will be kept.'))) mutate('remove',{id:editing}).catch(e=>toast(e.message));};
 $('pause').onclick=()=>mutate(current().paused?'resume':'pause',{id:selected}).catch(e=>toast(e.message));
 $('run').onclick=()=>mutate('run',{id:selected}).catch(e=>toast(e.message));
 $('errors').onclick=()=>{toggle($('errors'),!pressed($('errors')));renderLogs();};
@@ -271,8 +340,8 @@ $('copy').onclick=async()=>{
       if(!document.execCommand('copy')) throw Error();
       sel.removeAllRanges();
     }
-    toast('日志已复制');
-  }catch{toast('无法复制，请下载日志');}
+    toast(tr('日志已复制','Log copied'));
+  }catch{toast(tr('无法复制，请下载日志','Copy failed. Download the log instead.'));}
 };
 $('download').onclick=()=>{
   const link=document.createElement('a');
@@ -283,9 +352,9 @@ $('download').onclick=()=>{
 
 function renderMetrics(metrics, now) {
   const pending=rows.reduce((n,p)=>n+(p.paused?0:Math.max(0,(p.pending||0)-(p.state==='RUNNING'?1:0))),0);
-  const queue='<span class="queueCount">'+icon('clock')+' 等待验证 <b>'+pending+'</b></span>';
+  const queue='<span class="queueCount">'+icon('clock')+' '+tr('等待验证','Queued')+' <b>'+pending+'</b></span>';
   if(!metrics || now-metrics.timestamp>90) {
-    $('metrics').innerHTML=queue+'<span>暂无验证节点数据</span>';
+    $('metrics').innerHTML=queue+'<span>'+tr('暂无验证节点数据','No verifier metrics available')+'</span>';
     return;
   }
   const cpu=metrics.cpu_percent;
@@ -294,7 +363,7 @@ function renderMetrics(metrics, now) {
   const meter=(name,value,label)=>'<span>'+name+'<progress aria-label="'+name+'" value="'+Math.max(0,Math.min(value||0,100))+'" max="100"></progress><b>'+label+'</b></span>';
   const usage=(name,used,total)=>meter(name,total?used/total*100:0,total?bytes(used)+' / '+bytes(total):'—');
   $('metrics').innerHTML=queue+meter('CPU',cpu,Number.isFinite(cpu)?cpu.toFixed(1)+'%':'—')+
-    usage('内存',metrics.memory_used,metrics.memory_total)+usage('磁盘',metrics.disk_used,metrics.disk_total);
+    usage(tr('内存','Memory'),metrics.memory_used,metrics.memory_total)+usage(tr('磁盘','Disk'),metrics.disk_used,metrics.disk_total);
 }
 
 // History pagination and filters survive navigation back to the live workspace.
@@ -303,8 +372,8 @@ let offset=0, branches=[], historyTimer, historySeq=0, detailSeq=0, detailTimer,
 const localTime=sec=>sec?new Date(sec*1000).toLocaleString('sv-SE',{hour12:false}):'—';
 function duration(ms) {
   if(!Number.isFinite(ms)) return '—';
-  if(ms<1000) return ms+' 毫秒';
-  if(ms<60000) return (ms/1000).toFixed(1)+' 秒';
+  if(ms<1000) return ms+tr(' 毫秒',' ms');
+  if(ms<60000) return (ms/1000).toFixed(1)+tr(' 秒','s');
   return elapsed(Math.floor(ms/1000));
 }
 function viewHistory(on) {
@@ -312,7 +381,7 @@ function viewHistory(on) {
   $('history').hidden=!on;
   $('historyNav').setAttribute('aria-current',on?'page':'false');
   $('dashboardNav').setAttribute('aria-current',on?'false':'page');
-  document.title=(on?'验证历史':'验证工作台')+' · LeanHarbor';
+  document.title=(on?tr('验证历史','History'):tr('验证工作台','Dashboard'))+' · LeanHarbor';
   clearTimeout(historyTimer); historySeq++;
   if(on) loadHistory();
 }
@@ -332,8 +401,8 @@ function populateOptions(id,label,values,chosen) {
   el.value=chosen;
 }
 function setOptions(repo=$('repoFilter').value,branch=$('branchFilter').value) {
-  populateOptions('repoFilter','全部仓库',branches.map(p=>p.repo),repo);
-  populateOptions('branchFilter','全部分支',branches.filter(p=>!repo||p.repo===repo).map(p=>p.branch),branch);
+  populateOptions('repoFilter',tr('全部仓库','All repositories'),branches.map(p=>p.repo),repo);
+  populateOptions('branchFilter',tr('全部分支','All branches'),branches.filter(p=>!repo||p.repo===repo).map(p=>p.branch),branch);
 }
 function setFilters(project={}) {
   setOptions(project.repo||'',project.branch||'');
@@ -343,19 +412,20 @@ function setFilters(project={}) {
 }
 async function getJSON(path) {
   const response=await fetch('/api/history'+path,{signal:AbortSignal.timeout(12000)});
-  if(response.status===401) lock('登录已过期，请重新登录');
+  if(response.status===401) lock(tr('登录已过期，请重新登录','Session expired. Sign in again.'));
   const data=await response.json();
-  if(!response.ok) throw Error(data.error||'无法读取记录，请稍后重试');
+  if(!response.ok) throw Error(localizeError(data.error)||tr('无法读取记录，请稍后重试','Could not fetch records. Please try again later.'));
   return data;
 }
 function runRow(r) {
-  const subject=r.subject||'无提交说明';
-  const cause=r.state==='FAIL' && r.summary ? '<small class="cause" title="'+esc(r.summary)+'">'+esc(r.summary)+'</small>':'';
+  const subject=r.subject||tr('无提交说明','No commit message');
+  const summary=localizeError(r.summary);
+  const cause=r.state==='FAIL' && summary ? '<small class="cause" title="'+esc(summary)+'">'+esc(summary)+'</small>':'';
   return '<button class="runGrid historyRow" data-run="'+esc(r.id)+'">'+badge(r)+
     '<span class="runRepo"><b>'+esc(r.repo)+'</b><small>'+icon('branch')+esc(r.branch)+'</small></span>'+
     '<span class="runCommit"><span title="'+esc(subject)+'">'+esc(subject)+'</span><code>'+esc(short(r.sha))+'</code>'+cause+'</span>'+
     '<time>'+localTime(r.started)+'</time>'+
-    '<span class="runTime">'+duration(r.duration_ms)+'</span><span class="runAttempt">第 '+esc(r.attempt)+' 次</span>'+icon('next')+'</button>';
+    '<span class="runTime">'+duration(r.duration_ms)+'</span><span class="runAttempt">'+tr('第 '+esc(r.attempt)+' 次','#'+esc(r.attempt))+'</span>'+icon('next')+'</button>';
 }
 function scheduleHistory(delay=0) {
   clearTimeout(historyTimer); historySeq++;
@@ -372,7 +442,7 @@ async function loadHistory() {
       const value=$(id).value.trim();
       if(value) query.set(key,value);
     }
-    if(query.has('sha')&&!/^[0-9a-f]{1,40}$/i.test(query.get('sha'))) throw Error('提交号只能包含 0–9、a–f');
+    if(query.has('sha')&&!/^[0-9a-f]{1,40}$/i.test(query.get('sha'))) throw Error(tr('提交号只能包含 0–9、a–f','Use only 0–9 and a–f for the commit SHA.'));
     const result=await getJSON('?'+query);
     if(seq!==historySeq) return;
     const {runs,total}=result;
@@ -383,21 +453,21 @@ async function loadHistory() {
     branches=[...result.branches,...rows];
     setOptions();
     $('historyError').hidden=true;
-    $('historyUpdated').textContent='按开始时间倒序 · 更新于 '+fmt(Date.now()/1000);
-    const content=runs.map(runRow).join('')||'<div class="noRuns">'+icon('history')+'<h2>暂无匹配的验证记录</h2><p>可以调整筛选条件，或在工作台发起一次验证。</p></div>';
+    $('historyUpdated').textContent=tr('按开始时间倒序 · 更新于 ','Newest first · Updated ')+fmt(Date.now()/1000);
+    const content=runs.map(runRow).join('')||'<div class="noRuns">'+icon('history')+'<h2>'+tr('暂无匹配的验证记录','No matching runs')+'</h2><p>'+tr('可以调整筛选条件，或在工作台发起一次验证。','Adjust the filters or start a run from the dashboard.')+'</p></div>';
     if(content!==$('historyList').innerHTML) {
       const focused=document.activeElement?.dataset?.run;
       $('historyList').innerHTML=content;
       if(focused) [...$('historyList').children].find(node=>node.dataset.run===focused)?.focus({preventScroll:true});
     }
-    $('pageTotal').textContent='共 '+total+' 条记录';
+    $('pageTotal').textContent=tr('共 '+total+' 条记录',total+(total===1?' run':' runs'));
     $('pageNumber').textContent=(Math.floor(offset/PAGE_SIZE)+1)+' / '+Math.max(1,Math.ceil(total/PAGE_SIZE));
     $('previousPage').disabled=offset===0;
     $('nextPage').disabled=offset+PAGE_SIZE>=total;
     if(runs.some(r=>r.state==='RUNNING')) nextDelay=2000;
   } catch(err) {
     if(seq!==historySeq) return;
-    $('historyError').textContent='历史记录加载失败 · '+err.message;
+    $('historyError').textContent=tr('历史记录加载失败 · ','Could not load history · ')+err.message;
     $('historyError').hidden=false;
     $('historyList').textContent='';
     $('pageTotal').textContent=''; $('pageNumber').textContent='';
@@ -424,62 +494,67 @@ function showSection(active) {
   }
 }
 function historicalLog() {
-  const text=String(detailRun?.log||'').replace(/\x1b\[[0-9;?]*[a-zA-Z]/g,'').replace(/\r\n?/g,'\n');
+  const text=String(detailRun?.log||'').replace(/\x1b(?:\[[0-9;?]*[a-zA-Z]|\(B)/g,'').replace(/\r\n?/g,'\n');
   if(text) $('historyLogs').innerHTML=logMarkup(text,pressed($('historicalErrors')));
-  else $('historyLogs').textContent=detailRun?.state==='RUNNING'?'等待验证日志…':'本次验证未记录日志。';
+  else $('historyLogs').textContent=detailRun?.state==='RUNNING'?tr('等待验证日志…','Waiting for logs…'):tr('本次验证未记录日志。','No log was recorded for this run.');
 }
 function renderDiagnostics(run) {
   const items=run.diagnostics||[];
-  $('diagnosticsTab').textContent='问题定位'+(items.length?' · '+items.length:'');
+  $('diagnosticsTab').textContent=tr('问题定位','Diagnostics')+(items.length?' · '+items.length:'');
   $('diagnosticsSection').innerHTML=items.map(d=>
     '<article class="issue"><b class="'+(d.level==='warning'?'warning':'danger')+'">'+esc(d.level)+'</b> '+
     '<code>'+esc(d.file)+':'+esc(d.line)+':'+esc(d.column)+'</code><pre>'+esc(d.message)+'</pre></article>').join('')
-    || '<p class="message">'+esc(run.summary||'没有定位到具体源码行，可查看本次验证日志。')+'</p>';
+    || '<p class="message">'+esc(localizeError(run.summary)||tr('没有定位到具体源码行，可查看本次验证日志。','No source line identified. See the log for details.'))+'</p>';
 }
 function checksReport(checks) {
   if(!Array.isArray(checks) || !checks.length) return '';
   const passed=checks.filter(c=>c.state==='PASS').length;
-  const labels={PASS:'通过',FAIL:'失败',SKIP:'跳过'};
-  return '<details class="checkReport"><summary>自定义验证 · '+passed+' / '+checks.length+' 步通过</summary>'+
-    checks.map(c=>'<div><span class="badge '+esc(c.state)+'">'+esc(labels[c.state]||'未知')+'</span><code>'+
+  const labels={PASS:tr('通过','Passed'),FAIL:tr('失败','Failed'),SKIP:tr('跳过','Skipped')};
+  return '<details class="checkReport"><summary>'+tr('自定义验证','Custom checks')+' · '+passed+' / '+checks.length+tr(' 步通过',' passed')+'</summary>'+
+    checks.map(c=>'<div><span class="badge '+esc(c.state)+'">'+esc(labels[c.state]||tr('未知','Unknown'))+'</span><code>'+
       esc(c.command)+'</code></div>').join('')+'</details>';
 }
 function renderAudit(audit) {
   const panel=$('auditSection');
   if(!audit) {
-    panel.innerHTML=detailRun?.state==='RUNNING'?'<p class="message">验证仍在进行，结束后可查看审计报告。</p>':'<p class="message">本次验证没有审计数据，请查看验证日志。</p>';
+    panel.innerHTML=detailRun?.state==='RUNNING'?'<p class="message">'+tr('验证仍在进行，结束后可查看审计报告。','Verification is still running. The audit report will appear when it finishes.')+'</p>':'<p class="message">'+tr('本次验证没有审计数据，请查看验证日志。','No audit data for this run. See the log for details.')+'</p>';
     return;
   }
-  const kernel={passed:'已通过',failed:'失败',disabled:'已关闭',unavailable:'工具不可用'};
+  const kernel={passed:tr('已通过','Passed'),failed:tr('失败','Failed'),disabled:tr('已关闭','Disabled'),unavailable:tr('工具不可用','Unavailable')};
   const list=audit.theorems||[];
-  const stats=[['定理',audit.theorem_count],['未完成定理',audit.unfinished_count],['依赖公理',audit.axioms.length],['内核复检',kernel[audit.leanchecker]||'未执行']];
-  panel.innerHTML='<div class="auditStats">'+stats.map(([label,n])=>'<div>'+label+'<b>'+esc(n)+'</b></div>').join('')+'</div>'+
+  const mode=checkerModes[audit.leanchecker_mode];
+  const stats=[
+    [tr('定理','Theorems'),audit.theorem_count],[tr('未完成定理','Unfinished theorems'),audit.unfinished_count],
+    [tr('依赖公理','Axioms used'),audit.axioms.length],
+    [tr('内核复检','Kernel replay')+(mode?' · '+mode:''),kernel[audit.leanchecker]||tr('未执行','Not run')]
+  ];
+  panel.innerHTML='<div class="auditStats">'+stats.map(([label,n])=>'<div>'+esc(label)+'<b>'+esc(n)+'</b></div>').join('')+'</div>'+
     checksReport(audit.checks)+
-    (audit.errors||[]).map(err=>'<p class="danger message">'+esc(err)+'</p>').join('')+
-    ((audit.unfinished_definitions||[]).length?'<p class="danger message">未完成定义 · '+esc(audit.unfinished_definitions.join(' · '))+'</p>':'')+
-    '<details class="axioms"><summary>查看公理及模块清单</summary><b>项目声明的公理</b><p>'+esc((audit.declared_axioms||[]).join(' · ')||'无')+
-    '</p><b>定理依赖的公理</b><p>'+esc(audit.axioms.join(' · ')||'无')+'</p><b>已审计模块</b><p>'+esc(audit.modules.join(' · ')||'无')+'</p></details>';
+    (audit.errors||[]).map(err=>'<p class="danger message">'+esc(localizeError(err))+'</p>').join('')+
+    ((audit.unfinished_definitions||[]).length?'<p class="danger message">'+tr('未完成定义','Unfinished definitions')+' · '+esc(audit.unfinished_definitions.join(' · '))+'</p>':'')+
+    '<details class="axioms"><summary>'+tr('查看公理及模块清单','Axioms and modules')+'</summary><b>'+tr('项目声明的公理','Axioms declared by the project')+'</b><p>'+esc((audit.declared_axioms||[]).join(' · ')||tr('无','None'))+
+    '</p><b>'+tr('定理依赖的公理','Axioms used by theorems')+'</b><p>'+esc(audit.axioms.join(' · ')||tr('无','None'))+'</p><b>'+tr('已审计模块','Audited modules')+'</b><p>'+esc(audit.modules.join(' · ')||tr('无','None'))+'</p></details>';
   if(!list.length) return;
-  panel.insertAdjacentHTML('beforeend','<h3>定理依赖图</h3><p>箭头从定理指向它所使用的定理。点击相邻节点可继续查看。</p>'+
-    '<div class="graphTools"><input id="theoremQuery" type="search" placeholder="查找定理" aria-label="查找定理">'+
-    '<select id="theoremChoice" aria-label="选择定理"></select><label><input id="unfinished" type="checkbox">仅未完成</label></div>'+
+  panel.insertAdjacentHTML('beforeend','<h3>'+tr('定理依赖图','Theorem dependencies')+'</h3><p>'+tr('箭头从定理指向它所使用的定理。点击相邻节点可继续查看。','Arrows point from a theorem to the theorems it uses. Select a neighboring node to explore.')+'</p>'+
+    '<div class="graphTools"><input id="theoremQuery" type="search" placeholder="'+tr('查找定理','Find a theorem')+'" aria-label="'+tr('查找定理','Find a theorem')+'">'+
+    '<select id="theoremChoice" aria-label="'+tr('选择定理','Choose a theorem')+'"></select><label><input id="unfinished" type="checkbox">'+tr('仅未完成','Unfinished only')+'</label></div>'+
     '<div id="graph"></div>');
   const byName=new Map(list.map((t,index)=>[t.name,index]));
   function show(index) {
     const current=list[index];
-    if(!current) { $('graph').innerHTML='<p class="message">没有匹配的定理。</p>'; return; }
+    if(!current) { $('graph').innerHTML='<p class="message">'+tr('没有匹配的定理。','No matching theorems.')+'</p>'; return; }
     const incoming=list.filter(t=>t.dependencies.includes(current.name)).map(t=>t.name);
     const side=(label,links)=>'<div><h4>'+label+' · '+links.length+'</h4>'+
-      (links.map(link=>byName.has(link)?'<button data-node="'+byName.get(link)+'">'+esc(link)+'</button>':'<span>'+esc(link)+'</span>').join('')||'<small>无</small>')+'</div>';
-    $('graph').innerHTML='<div class="graphNodes">'+side('引用它的定理',incoming)+icon('arrow')+
+      (links.map(link=>byName.has(link)?'<button data-node="'+byName.get(link)+'">'+esc(link)+'</button>':'<span>'+esc(link)+'</span>').join('')||'<small>'+tr('无','None')+'</small>')+'</div>';
+    $('graph').innerHTML='<div class="graphNodes">'+side(tr('引用它的定理','Used by'),incoming)+icon('arrow')+
       '<div class="selectedNode"><small>'+esc(current.module)+'</small><b>'+esc(current.name)+'</b>'+
-      (current.unfinished?'<span class="danger">未完成</span>':'')+'</div>'+icon('arrow')+side('直接依赖',current.dependencies)+'</div>'+
-      '<p>此定理依赖的公理 · '+esc(current.axioms.join(' · ')||'无')+'</p>';
+      (current.unfinished?'<span class="danger">'+tr('未完成','Unfinished')+'</span>':'')+'</div>'+icon('arrow')+side(tr('直接依赖','Direct dependencies'),current.dependencies)+'</div>'+
+      '<p>'+tr('此定理依赖的公理','Axioms used by this theorem')+' · '+esc(current.axioms.join(' · ')||tr('无','None'))+'</p>';
   }
   function choices(index) {
     const q=$('theoremQuery').value.trim().toLowerCase();
     const options=list.map((t,i)=>((!$('unfinished').checked||t.unfinished)&&t.name.toLowerCase().includes(q))
-      ?'<option value="'+i+'">'+esc(t.name)+(t.unfinished?' · 未完成':'')+'</option>':'').join('');
+      ?'<option value="'+i+'">'+esc(t.name)+(t.unfinished?tr(' · 未完成',' · Unfinished'):'')+'</option>':'').join('');
     $('theoremChoice').innerHTML=options;
     if(index!==undefined) $('theoremChoice').value=index;
     show($('theoremChoice').value);
@@ -497,12 +572,12 @@ function renderAudit(audit) {
 
 function renderRun(run) {
   const checks=checkProgress(run.stage);
-  const stage=checks?'自定义验证 '+checks:stages.find(([id])=>id===run.stage)?.[1]||run.stage||'—';
+  const stage=checks?tr('自定义验证 ','Custom checks ')+checks:stages.find(([id])=>id===run.stage)?.[1]||run.stage||'—';
   $('runTitle').innerHTML=esc(run.repo)+' '+badge(run);
-  $('runMeta').innerHTML='<div class="subject">'+esc(run.subject||'无提交说明')+'</div>'+
+  $('runMeta').innerHTML='<div class="subject">'+esc(run.subject||tr('无提交说明','No commit message'))+'</div>'+
     '<div class="shaLine"><span>'+icon('branch')+esc(run.branch)+'</span><code>'+esc(run.sha)+'</code></div>'+
-    '<div class="timeLine"><span>开始 '+localTime(run.started)+'</span><span>结束 '+localTime(run.finished)+'</span>'+
-    '<span>耗时 '+duration(run.duration_ms)+'</span><span>第 '+esc(run.attempt)+' 次验证</span><span>'+esc(stage)+'</span></div>';
+    '<div class="timeLine"><span>'+tr('开始','Started')+' '+localTime(run.started)+'</span><span>'+tr('结束','Finished')+' '+localTime(run.finished)+'</span>'+
+    '<span>'+tr('耗时','Duration')+' '+duration(run.duration_ms)+'</span><span>'+esc(attemptLabel(run.attempt))+'</span><span>'+esc(stage)+'</span></div>';
   $('exportReport').disabled=false;
   $('runBody').hidden=false;
   historicalLog();
@@ -520,7 +595,7 @@ async function loadRun(id) {
   } catch(err) {
     if(seq!==detailSeq || !$('runDetail').open) return;
     $('runError').hidden=false;
-    $('runError').textContent='读取验证详情失败 · '+err.message;
+    $('runError').textContent=tr('读取验证详情失败 · ','Could not load run details · ')+err.message;
   }
 }
 function downloadReport(data,extension,type) {
@@ -532,10 +607,10 @@ function downloadReport(data,extension,type) {
 $('historyList').onclick=e=>{
   const button=e.target.closest('[data-run]');
   if(!button) return;
-  $('runTitle').textContent='读取验证记录…';
+  $('runTitle').textContent=tr('读取验证记录…','Loading run…');
   $('runMeta').textContent='';
   $('runBody').hidden=true; $('runError').hidden=true;
-  $('diagnosticsTab').textContent='问题定位';
+  $('diagnosticsTab').textContent=tr('问题定位','Diagnostics');
   $('exportReport').disabled=true; toggle($('historicalErrors'),false);
   showSection('log'); $('runDetail').showModal(); loadRun(button.dataset.run);
 };

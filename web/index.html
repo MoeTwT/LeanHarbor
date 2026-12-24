@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LeanHarbor · 验证工作台</title>
-<link rel="icon" href="/harbor.svg"><link rel="stylesheet" href="/ui.css"><script defer src="/ui.js"></script>
+<link rel="icon" href="/harbor.svg"><link rel="stylesheet" href="/ui.css"><script defer src="/i18n.js"></script><script defer src="/ui.js"></script>
 </head>
 <body>
 <header><div class="bar wrap">
@@ -12,11 +12,12 @@
   <button id="dashboardNav" aria-current="page" data-icon="grid">工作台</button>
   <button id="historyNav" data-icon="history">验证历史</button>
  </nav>
+ <button id="language" type="button" class="plain" lang="en">English</button>
  <div id="session" hidden><small id="online"><i></i> 实时更新</small><button id="exit" class="plain" data-icon="logout">退出</button></div>
 </div></header>
 <section id="login" hidden>
  <img src="/harbor.svg" alt="" width="640" height="330">
- <form id="signin"><h1>登录 LeanHarbor <small>v0.5.0</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
+ <form id="signin"><h1>登录 LeanHarbor <small>v0.5.1</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
  <label>管理密码<input name="password" required type="password" placeholder="输入管理密码" autocomplete="current-password"></label>
  <div class="error" role="alert" id="loginError"></div>
  <button class="primary" data-icon="arrow">进入工作台</button></form>
@@ -40,6 +41,12 @@
    <div id="meta"></div>
    <div id="queue" hidden></div>
    <div id="stages"></div>
+   <div id="transfer" hidden>
+    <div class="transferHead"><strong data-icon="download"><span id="transferTitle"></span></strong><b id="transferPercent"></b></div>
+    <progress id="transferBar" aria-labelledby="transferTitle"></progress>
+    <p id="transferInfo"></p>
+    <p id="transferWarning" role="status" hidden>长时间未更新，请检查网络和验证日志。</p>
+   </div>
    <div class="logbar"><h2>验证日志</h2><span id="duration"></span>
     <div class="logtools">
      <button class="plain" id="errors" aria-pressed="false" data-icon="filter">仅错误</button>
@@ -112,7 +119,7 @@
  </div>
 </dialog>
 <dialog id="editor" aria-labelledby="formTitle"><form id="settings" autocomplete="off">
- <div class="dialogHead"><h2 id="formTitle"></h2><button type="button" class="plain close" aria-label="关闭" data-icon="close"></button></div>
+ <div class="dialogHead"><h2 id="formTitle"></h2><button type="button" class="plain close" aria-label="关闭编辑器" data-icon="close"></button></div>
  <div id="editorFields">
  <label>GitHub 仓库<input required name="repo" placeholder="owner/repository 或 GitHub 链接" maxlength="160" autocomplete="off"></label>
  <div class="row"><label>分支<input required name="branch" value="main" maxlength="160"></label><label>轮询间隔（秒）<input required name="poll_seconds" type="number" value="300" min="60" max="999999"></label></div>
@@ -126,6 +133,11 @@
  <label>Lake 构建目标<input name="targets" placeholder="留空使用默认目标，多个目标用空格分隔" maxlength="512"></label>
  <div class="row"><label>严格模式<select name="strict"><option value="yes">警告视为失败</option><option value="no">允许警告</option></select></label>
  <label>Mathlib 缓存<select name="mathlib_cache"><option value="auto">自动检测</option><option value="yes">启用</option><option value="no">关闭</option></select></label></div>
+ <label>内核复检（LEANCHECKER）<select name="leanchecker" aria-describedby="checkerHint">
+  <option value="inherit">继承容器设置</option><option value="auto">自动 · 有工具时复检</option>
+  <option value="yes">强制开启 · 缺少工具时失败</option><option value="no">关闭额外复检</option>
+ </select></label>
+ <p id="checkerHint">仅影响此分支下次验证。关闭后仍会执行 Lean 编译和声明审计。</p>
  <details id="extraChecks" class="optionPanel">
   <summary>自定义验证步骤 <span id="checkCount"></span></summary>
   <p>常规验证通过后，在项目根目录依次执行，任一步失败即停止。最多 64 步，仅支持仓库内的 Bash 和 Python 脚本。Python 使用 -I -B。请勿填写密钥、引号或管道。</p>

@@ -1,0 +1,112 @@
+'use strict';
+// Initialize before ui.js inserts any project data or log lines.
+const isEnglish = (() => {
+  let preference;
+  const override = new URLSearchParams(location.search).get("lang");
+  if (override === "en" || override === "zh") return override === "en";
+  try { preference = localStorage.getItem('leanharbor.language'); } catch {}
+  if (preference === 'zh' || preference === 'en') return preference === 'en';
+  return !/^zh\b/i.test(navigator.language);
+})();
+const tr = (zh, en) => isEnglish ? en : zh;
+document.documentElement.lang = tr('zh-CN', 'en');
+const languageButton = document.getElementById('language');
+languageButton.lang = tr('en', 'zh-CN');
+languageButton.textContent = tr('English', '中文');
+languageButton.onclick = () => {
+  const next = tr('en', 'zh');
+  try {
+    localStorage.setItem('leanharbor.language', next);
+    if (location.search) location.search = ''; else location.reload();
+  } catch {
+    location.search = '?lang=' + next;
+  }
+};
+
+const labels = {
+  'LeanHarbor · 验证工作台':'LeanHarbor · Dashboard',
+  '页面':'Pages', '工作台':'Dashboard', '验证历史':'History', '实时更新':'Live', '退出':'Sign out',
+  '登录 LeanHarbor':'Sign in to LeanHarbor',
+  '管理 Lean 4 仓库，查看验证进度和日志。':'Manage Lean 4 repositories, track builds and read logs.',
+  '管理密码':'Admin password', '输入管理密码':'Enter your admin password', '进入工作台':'Sign in',
+  '验证工作台':'Dashboard', '添加仓库':'Add repository',
+  '连接第一个 Lean 仓库':'Connect your first Lean repository',
+  '添加可信的 GitHub 分支，自动拉取并验证最新提交。':'Add a trusted GitHub branch to automatically fetch and verify new commits.',
+  '仓库列表':'Repositories', '搜索仓库或分支':'Search repositories or branches',
+  '查看历史':'View history', '立即验证':'Verify now', '编辑仓库':'Edit repository',
+  '长时间未更新，请检查网络和验证日志。':'No recent progress. Check the network and verification log.',
+  '验证日志':'Verification log', '仅错误':'Errors only', '跟随':'Follow', '复制日志':'Copy log',
+  '下载日志':'Download log', '实时验证日志':'Live verification log', '刷新':'Refresh',
+  '仓库':'Repository', '全部仓库':'All repositories', '分支':'Branch', '全部分支':'All branches',
+  '验证结果':'Result', '全部结果':'All results', '已通过':'Passed', '验证失败':'Failed',
+  '验证中':'Running', '已中断':'Interrupted', '提交 SHA':'Commit SHA', '输入提交号前缀':'SHA prefix',
+  '重置筛选':'Reset filters', '仓库与分支':'Repository and branch', '提交':'Commit',
+  '开始时间':'Started', '耗时':'Duration', '尝试':'Attempt', '上一页':'Previous', '下一页':'Next',
+  '验证详情':'Run details', '导出报告':'Export report', '关闭验证详情':'Close run details',
+  '问题定位':'Diagnostics', '证明审计':'Proof audit', '关闭编辑器':'Close editor',
+  'GitHub 仓库':'GitHub repository', 'owner/repository 或 GitHub 链接':'owner/repository or GitHub URL',
+  '轮询间隔（秒）':'Poll interval (seconds)', '私有仓库令牌':'Private repository token',
+  '创建 GitHub 细粒度令牌 ↗':'Create a fine-grained GitHub token',
+  '，仅授权此仓库的 Contents 只读权限。令牌由同步服务使用，保存后不会在面板显示。':' with read-only Contents access to this repository. The sync service uses it. Saved tokens are never displayed.',
+  '当前使用 HTTP，令牌会以明文传输。建议先切换到 HTTPS 或通过 localhost 访问。':'HTTP sends tokens in plain text. Switch to HTTPS or localhost before entering a token.',
+  'GitHub 令牌':'GitHub token', '仅用于拉取私有仓库':'Only used to fetch private repositories',
+  '保存时删除此分支的令牌':'Delete the token for this branch on save',
+  'Lake 构建目标':'Lake build targets', '留空使用默认目标，多个目标用空格分隔':'Space-separated targets or leave blank for defaults',
+  '严格模式':'Strict mode', '警告视为失败':'Fail on warnings', '允许警告':'Allow warnings',
+  'Mathlib 缓存':'Mathlib cache', '自动检测':'Auto-detect', '启用':'On', '关闭':'Off',
+  '内核复检（LEANCHECKER）':'Kernel replay (LEANCHECKER)', '继承容器设置':'Use container setting',
+  '自动 · 有工具时复检':'Auto · Replay if available', '强制开启 · 缺少工具时失败':'Required · Fail if unavailable',
+  '关闭额外复检':'Off · Skip extra replay',
+  '仅影响此分支下次验证。关闭后仍会执行 Lean 编译和声明审计。':'Applies to the next run on this branch. Compilation and declaration checks still run when replay is off.',
+  '自定义验证步骤':'Custom checks',
+  '常规验证通过后，在项目根目录依次执行，任一步失败即停止。最多 64 步，仅支持仓库内的 Bash 和 Python 脚本。Python 使用 -I -B。请勿填写密钥、引号或管道。':'Run up to 64 Bash or Python scripts from this repository after standard checks pass. Commands run from the project root and stop on the first failure. Python uses -I -B. Omit secrets, quotes and pipes.',
+  '每行一条命令':'One command per line', '导入文本文件':'Import text file',
+  '仅添加可信的仓库和分支，构建过程会执行项目代码。':'Builds execute project code. Only add trusted repositories and branches.',
+  '移除仓库':'Remove', '取消':'Cancel', '保存':'Save'
+};
+if (isEnglish) {
+  const walker = document.createTreeWalker(document, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode, key = node.data.trim();
+    if (Object.hasOwn(labels, key)) node.data = node.data.replace(key, labels[key]);
+  }
+  for (const attr of ['title', 'aria-label', 'placeholder']) {
+    for (const element of document.querySelectorAll('[' + attr + ']')) {
+      const key = element.getAttribute(attr);
+      if (Object.hasOwn(labels, key)) element.setAttribute(attr, labels[key]);
+    }
+  }
+}
+
+const errorsEn = {
+  '请在 .env 中设置至少 12 位的 WEB_PASSWORD，然后重新创建 web 容器。':'Set WEB_PASSWORD to at least 12 characters in .env and recreate the web container.',
+  '尝试次数过多，请一分钟后再试':'Too many attempts. Try again in one minute.',
+  '管理密码不正确':'Incorrect admin password.',
+  '字段无效或过长':'Invalid or oversized field.',
+  '请只在专用令牌栏填写 GitHub 令牌':'Enter GitHub tokens in the dedicated token field only.',
+  '轮询间隔必须是正整数':'Enter a positive integer for the poll interval.',
+  '分支名称无效':'Invalid branch name.',
+  '仓库已移除，请刷新页面':'Repository removed. Refresh the page.',
+  '未知操作':'Unknown action.',
+  '该仓库的这个分支已在列表中':'This branch is already monitored.',
+  '令牌设置无效':'Invalid token settings.',
+  '请求格式无效':'Invalid request format.',
+  '配置或凭据写入失败，请检查 registry 和 credentials 数据卷的挂载与权限。':'Could not save settings or credentials. Check the registry and credentials volume mounts and permissions.',
+  '无效的凭据引用':'Invalid credential reference.',
+  '请使用 GitHub 的只读个人访问令牌，勿填写网址、密码或 API_TOKEN':'Enter a read-only GitHub personal access token. Do not use a URL, password or API_TOKEN.',
+  '找不到此项目的凭据，请检查 credentials 卷或重新设置令牌':'Missing credentials. Check the credentials volume or set the token again.',
+  '缺少脚本路径':'Missing script path.',
+  '请使用仓库内 .sh 或 .py 脚本的相对路径':'Use a relative path to a .sh or .py file in the repository.',
+  '解释器与脚本扩展名不匹配':'Interpreter and script extension do not match.',
+  '参数仅支持简单名称、数字和 --选项，不支持 shell 表达式':'Use simple names, numbers and --options. Shell expressions are unsupported.',
+  '附加检查应为不超过 8192 字符的文本':'Enter up to 8192 characters for custom checks.',
+  '请使用 ASCII 字符':'Use ASCII characters.',
+  '附加检查最多 64 步':'Use at most 64 custom steps.',
+  '附加检查补全解释器后超过 8192 字符':'Custom checks exceed 8192 characters after adding interpreters.'
+};
+function localizeError(text) {
+  if (!isEnglish || !text) return text;
+  const line = /^附加检查第 (\d+) 行：(.*)$/.exec(text);
+  if (line) return 'Custom check, line ' + line[1] + ' · ' + localizeError(line[2]);
+  return Object.hasOwn(errorsEn, text) ? errorsEn[text] : text;
+}

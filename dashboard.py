@@ -36,6 +36,7 @@ def normalize(data):
         return value.strip()
 
     project = dict(repo=field("repo"), branch=field("branch", "main"),
+                   leanchecker=field("leanchecker", "inherit"),
                    checks=checks.normalize(data.get("checks", "")),
                    targets=field("targets", os.getenv("TARGETS", ""), 512),
                    strict=field("strict", os.getenv("STRICT", "yes")),
@@ -77,7 +78,8 @@ def update(action, data):
             entries.remove(entry)
         elif action == "edit":
             # Clients predating the new settings must not silently disable checks.
-            data = {"checks": entry.get("checks", "")} | data
+            data = {"checks": entry.get("checks", ""),
+                    "leanchecker": entry.get("leanchecker", "inherit")} | data
             entry.update(normalize(data), paused=entry["paused"])
         elif action in ("pause", "resume", "run"):
             entry.update(paused=action == "pause", request=secrets.token_hex(10))
@@ -177,6 +179,7 @@ def dashboard(selected):
         if project.get("paused"):
             result["state"] = "PAUSED"
         row = project | result
+        row.setdefault("leanchecker", "inherit")
         row["has_token"] = bool(row.pop("_credential", ""))
         row.pop("no_legacy", None)
         rows.append(row)
@@ -220,6 +223,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         assets = {"/": ("index.html", "text/html"), "/ui.css": ("ui.css", "text/css"),
+                  "/i18n.js": ("i18n.js", "text/javascript"),
                   "/ui.js": ("ui.js", "text/javascript"), "/harbor.svg": ("harbor.svg", "image/svg+xml")}
         if url.path in assets:
             name, mime = assets[url.path]
@@ -238,7 +242,8 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path.startswith("/api/history/"):
                 result = report(url.path.removeprefix("/api/history/"))
             elif url.path.startswith("/api/requests/"):
-                result = Journal().ticket(url.path.removeprefix("/api/requests/"))
+                result = Journal().ticket(url.path.removeprefix("/api/requests/"),
+                                          resolve_run=self.headers.get("X-LeanHarbor-Resolve") == "run")
             else:
                 result = None
             if result is None:

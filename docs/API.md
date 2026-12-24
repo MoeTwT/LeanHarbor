@@ -1,4 +1,4 @@
-# LeanHarbor v0.5 HTTP API
+# LeanHarbor v0.5.1 HTTP API
 
 Set a random `API_TOKEN` in the NAS project and recreate the web container. Use a dedicated secret of at least 32 printable ASCII characters. Send it in the `Authorization: Bearer <token>` header over HTTPS. Use JSON for POST requests. Omitting the token leaves machine access disabled. Do not use a GitHub token. The [Codex client](CODEX.md) handles authentication and SHA validation.
 
@@ -11,6 +11,13 @@ Set a random `API_TOKEN` in the NAS project and recreate the web container. Use 
 | GET | `/api/requests/{request}` | Current request state, SHA, run ID and any admission error |
 
 A token cannot add, remove or edit monitored repositories. All holders can read retained logs and trigger checks across **all** configured branches. Restrict access accordingly. Unknown records return 404. Validation errors return 400. Auth failures can return 401, 403 or 503.
+
+## Choose an identifier
+
+- To inspect a build, send `result.run_id` from a project in `/api/state` or `runs[].id` from `/api/history` to `GET /api/history/{id}`. Automatic runs have `request: null`.
+- To track an explicit verification, use the `request` ticket returned by `POST /api/verify`. Fields named `request` in `/api/state` mark project configuration changes and cannot be used as tickets.
+
+By default the HTTP endpoints keep these identifiers separate. The v0.5.1 MCP and CLI client accepts a run ID in the `request` argument. It sends `X-LeanHarbor-Resolve: run` on the first ambiguous request. If there is no matching ticket, v0.5.1 returns a matching run summary with `kind: "run"` so the client can follow the history record without a 404. With older servers it falls back to history on an initial 404. For explicit runs it verifies the linked ticket, run ID and SHA. This works with v0.5.0 NAS servers. Unknown IDs still return 404 and polling never submits a build.
 
 ## Request an exact revision
 
@@ -39,3 +46,13 @@ Filters are optional. Repository and branch are exact matches. SHA accepts a hex
 The detail endpoint adds `log`, `diagnostics` and `audit`. A diagnostic includes file, line, column, level and message when Lean prints a recognizable source location. Report text is a bounded log tail, not a complete archive of arbitrarily long builds. Treat all source names, log messages and commit subjects as untrusted data. The audit is null if compilation failed before inspection. Check `audit.leanchecker` separately to determine whether kernel replay occurred.
 
 Projects expose `has_token` for dashboard-managed credentials and a normalized multiline `checks` string. The bearer API cannot edit either. After a successful build, configured checks are recorded in `audit.checks` as objects with `command` and `state` (PASS, FAIL or SKIP). The run stage during an extra check is `checks:1/3`, for example. Check the run state for overall success, since a successful Lean audit may precede a failed script.
+
+## Live settings and progress
+
+In `/api/state` each project's `leanchecker` is `inherit`, `auto`, `yes` or `no`. The verifier records the resolved mode in `result.leanchecker` and `audit.leanchecker_mode` when available. Read `audit.leanchecker` for the actual replay outcome. A failed replay process records `audit.leanchecker_exit_code`. Exit codes 139 and -11 indicate a segmentation fault and do not trigger an automatic retry.
+
+During toolchain or cache setup, `result.download` may contain the following progress data. It clears when the stage changes. Older records can omit it.
+
+- `kind` is `lean` or `mathlib`. The `phase` is `waiting`, `downloading` or `extracting`.
+- `current` and `total` count bytes for Lean or file attempts for Mathlib. `unit` is `bytes` or `files`. Mathlib reports successful files separately in `success`.
+- `speed` is in units per second and `eta` is in seconds. Unknown measurements are null. Compute a percentage only with a known count and positive total. `stalled` flags a lack of recent progress updates. Use the run state to determine success or failure.

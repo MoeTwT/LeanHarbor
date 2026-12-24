@@ -126,6 +126,11 @@ def run_audit(work: Path, check, mode: str = "auto") -> dict:
             elif mode == "yes":
                 report["errors"].append("leanchecker required but unavailable in this toolchain")
     except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as exc:
+        if report["leanchecker"] == "failed" and isinstance(exc, subprocess.CalledProcessError):
+            report["leanchecker_exit_code"] = exc.returncode
+            if exc.returncode in (139, -11):
+                report["errors"].append(
+                    f"leanchecker exited with {exc.returncode} (possible segmentation fault). Replay incomplete. Automatic retry disabled.")
         report["errors"].append(str(exc))
     report["ok"] = not (report["errors"] or report["unfinished_count"]
                         or report["unfinished_definitions"])

@@ -79,6 +79,24 @@ aside{padding:20px 13px}
 #stages .busy span{background:#286abe;color:white;box-shadow:0 0 0 4px #ebf4ff}
 #stages .failed{color:var(--danger)}
 #stages .failed span{background:#ffe5e5}
+#transfer{--fill:#2872ca;background:#f1f7fe;border:1px solid #d6e7fa;border-radius:10px;padding:11px 15px;margin-top:14px;font-variant-numeric:tabular-nums}
+.transferHead,.transferHead strong{display:flex;align-items:center;gap:8px}
+.transferHead{justify-content:space-between;flex-wrap:wrap;color:#205b9a}
+#transferBar{display:block;appearance:none;width:100%;height:7px;border:0;border-radius:8px;overflow:hidden;background:#d8e7f7;margin:8px 0 0}
+#transferBar::-webkit-progress-bar{background:transparent}
+#transferBar::-webkit-progress-value{background:var(--fill);border-radius:8px}
+#transferBar::-moz-progress-bar{background:var(--fill);border-radius:8px}
+#transferBar:indeterminate{background:repeating-linear-gradient(120deg,#c8def5 0 9px,#92bce9 9px 18px);background-size:42px 100%}
+#transferBar:indeterminate::-moz-progress-bar{background:transparent}
+@media(prefers-reduced-motion:no-preference){
+ #transfer:not(.stalled) #transferBar:indeterminate{animation:transferMotion 1.5s linear infinite}
+}
+@keyframes transferMotion{to{background-position:42px 0}}
+#transferInfo:not(:empty),#transferWarning{margin-top:7px;font-size:12px;color:#45617b}
+#transfer.stalled{--fill:#c78a23;background:#fff8ea;border-color:#f1dfbb}
+#transfer.stalled .transferHead,#transferWarning{color:#874c06}
+#transfer.stalled #transferBar{background:#f3e1c1}
+#checkerHint{font-size:12px;margin-top:6px}
 .logbar{margin:15px 0 12px;flex-wrap:wrap}
 .logbar h2{font-size:15px}
 .logtools{margin-left:auto;gap:2px}
@@ -337,4 +355,23 @@ form p,.error:not(:empty){margin-top:16px}
  #pagination{gap:6px}
  .tabBar{gap:0}
  .tabBar button{padding-inline:5px}
+}
+
+#language{margin-left:auto;color:var(--brand);font-size:13px;border:1px solid var(--line);padding:6px 10px}
+@media(max-width:950px){
+ #online{display:none}
+ :lang(en) #stages>div{flex-direction:column}
+ :lang(en) #stages>div:after{display:none}
+}
+@media(max-width:700px){
+ :lang(en) #stages{display:grid;grid-template-columns:repeat(3,1fr);gap:10px 4px}
+ :lang(en) #stages>div{white-space:normal;text-align:center}
+ :lang(en) .checkTools{flex-wrap:wrap}
+ #language{margin-right:6px}
+}
+@media(max-width:420px){
+ #exit{font-size:12px;padding-inline:5px}
+ .brand{font-size:17px}
+ :lang(en) .heading h1{font-size:20px}
+ :lang(en) .heading button{padding:9px;font-size:13px}
 }

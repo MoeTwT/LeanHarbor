@@ -109,6 +109,25 @@ class TestHarbor(unittest.TestCase):
         self.assertEqual(self.h.status()["result"]["attempt"], 1)
         self.assertEqual(self.h.status()["state"], "PASS")
 
+    def test_checker_crash_requires_manual_retry(self):
+        sha = self.push()
+
+        def crash(_):
+            self.h.audit = {"leanchecker": "failed", "leanchecker_exit_code": 139}
+            raise RuntimeError("checker crashed")
+
+        self.h.build = crash
+        self.assertTrue(self.h.verify_once())
+        self.assertEqual(self.h.status()["state"], "FAIL")
+        with patch("journal.time.time", return_value=self.h.snapshot()["timestamp"] + 301):
+            self.assertFalse(self.h.verify_once())
+        self.h.request = "manual"
+        self.h.sync_once()
+        self.h.build = Mock()
+        self.assertTrue(self.h.verify_once())
+        self.h.build.assert_called_once_with(sha)
+        self.assertEqual(self.h.status()["state"], "PASS")
+
     def test_mathlib_cache(self):
         check = Mock()
         fetch_mathlib(self.remote, "auto", check)

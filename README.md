@@ -1,12 +1,14 @@
 # LeanHarbor
 
-[Version 0.5.0](CHANGELOG.md)
+[Version 0.5.1](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
-LeanHarbor monitors trusted GitHub repositories and verifies their latest Lean 4 commits on your x86-64 Linux machine or NAS. Manage branches, trigger checks and follow Lake output in a Chinese-language dashboard. No GitHub Actions runner, webhook or public port is required.
+LeanHarbor monitors trusted GitHub repositories and verifies their latest Lean 4 commits on your x86-64 Linux machine or NAS. Manage branches, trigger checks and follow Lake output in an English or Simplified Chinese dashboard. No GitHub Actions runner, webhook or public port is required.
 
-![Two sample Lean repositories with a failed proof](docs/dashboard.png)
+The dashboard follows your browser language. Use the language button in the header to save your choice. During setup it shows the Lean toolchain download size and Mathlib cache file counts when available. If the total is unknown, the progress bar stays indeterminate.
+
+![Example of toolchain download progress](docs/download-en.png)
 
 ## Private repositories and additional checks
 
@@ -14,7 +16,7 @@ Use the [prebuilt Compose file](compose.synology.yaml) for Linux amd64 or build 
 
 Over HTTPS or an SSH tunnel, open the repository editor to set, rotate or remove a fine-grained, read-only GitHub token per tracked branch. The UI never returns the saved value. See [credential storage and migration](SECURITY.md).
 
-![Repository editor](docs/editor.png)
+![Repository editor](docs/editor-en.png)
 
 To run extra checks after the standard build and audit, type or import a UTF-8 file with one command per line, for example
 
@@ -63,7 +65,7 @@ After a successful Lake build, Lean inspects compiled project modules with corre
 
 ## Local Codex and REST
 
-Set a separate random `API_TOKEN` of at least 32 characters, expose the service only on a trusted network and register a monitored proof branch. With Python 3.11+ and the Codex CLI on the client machine, run `python3 leanharbor_client.py setup`. The prompt verifies connectivity before registering a stdio MCP server. See the [LAN setup and verification loop](docs/CODEX.md) and [API reference](docs/API.md).
+Set a separate random `API_TOKEN` of at least 32 characters, expose the service only on a trusted network and register a monitored proof branch. With Python 3.11+ on the client machine, run `python3 leanharbor_client.py setup --desktop` for the desktop app, or omit `--desktop` for Codex CLI. Existing users can replace the script at the same path and restart the app. The updated client accepts both request tickets and run IDs. The prompt verifies connectivity before registering a stdio MCP server. See the [LAN setup and verification loop](docs/CODEX.md) and [API reference](docs/API.md).
 
 ## Upgrade from an older deployment
 
@@ -84,7 +86,7 @@ Use `.env` for service settings and initial branch defaults. Recreate affected s
 | WEB_PASSWORD | empty | Locks the UI unless at least 12 characters are configured |
 | WEB_BIND | 127.0.0.1 | Host interface for the dashboard |
 | API_TOKEN | empty | Separate bearer token for Codex, disabled when shorter than 32 characters |
-| LEANCHECKER | auto | Replay with the toolchain checker if available. yes requires it and no skips replay |
+| LEANCHECKER | auto | Default for branches set to inherit. In the editor choose auto to replay when available, yes to require replay or no to skip it. Compilation and declaration checks still run |
 | WEB_PORT | 8787 | Host TCP port |
 | REPO | optional | GitHub.com owner/repository, without URL or .git |
 | BRANCH | main | Exact branch name |
@@ -94,7 +96,7 @@ Use `.env` for service settings and initial branch defaults. Recreate affected s
 | TARGETS | empty | Space-separated Lake targets. If empty, check for default targets via `lake check-build` |
 | TIMEOUT_SECONDS | 7200 | Combined deadline for Lean and Lake after checkout |
 
-- Idle workers check configuration and mirrors every two seconds. Failed automatic tip builds retry after five minutes, up to three attempts. Explicit API requests run once.
+- Idle workers check configuration and mirrors every two seconds. Failed automatic tip builds retry after five minutes, up to three attempts. A leanchecker process exiting with 139 or -11 leaves the run failed and requires a manual retry or another commit. Explicit API requests run once.
 - The verifier defaults to 8 GiB RAM and 2 Lean threads. Sync is capped at 512 MiB. CPU quotas are omitted for NAS compatibility. Adjust these in [docker-compose.yml](docker-compose.yml). Check free space before downloading mathlib.
 - Named volumes keep the registry, latest reports, Git, toolchains, dependencies and incremental builds across restarts. Use `docker compose down` to stop and keep volumes. Removing volumes deletes cached data.
 - Only public dependencies are supported. Submodules, Git LFS and monorepo subdirectories need additional setup.
