@@ -165,6 +165,41 @@ const auditPhases = {
   replay:tr('内核复检 · leanchecker','Kernel replay · leanchecker'),
   strict:tr('严格检查 · 构建警告','Strict build · checking warnings')
 };
+function runLimits(limits) {
+  if(!limits) return '';
+  const seconds=n=>Number.isFinite(n)?n+tr(' 秒','s'):'—';
+  const fields=[
+    [tr('构建线程','Build threads'),limits.lean_num_threads],
+    [tr('复检线程','Replay threads'),limits.replay_threads],
+    [tr('总超时','Run timeout'),seconds(limits.timeout_seconds)],
+    [tr('复检超时','Replay timeout'),limits.replay_timeout_seconds==null?tr('沿用总超时','Run timeout only'):seconds(limits.replay_timeout_seconds)],
+    [tr('预警','Warning'),seconds(limits.replay_warn_seconds)]
+  ];
+  return '<p class="runLimits">'+fields.map(([label,value])=>'<span>'+label+' '+esc(value??'—')+'</span>').join(' · ')+'</p>';
+}
+function replayPanel(r,live=false) {
+  if(!r) return '';
+  const bytes=n=>Number.isFinite(n)?byteSize(n):'—';
+  const percent=n=>Number.isFinite(n)?n.toFixed(1)+'%':'—';
+  const peak=tr('峰值 ','peak ');
+  const stats=[
+    [tr('进程 CPU','Process CPU'),percent(r.cpu_percent),peak+percent(r.peak_cpu_percent)],
+    [tr('进程 RSS','Process RSS'),bytes(r.rss_bytes),peak+bytes(r.peak_rss_bytes)],
+    [tr('容器内存','Container memory'),bytes(r.memory_bytes),tr('上限 ','limit ')+bytes(r.memory_limit_bytes)]
+  ];
+  const details=[tr('采样时间 ','Sampled ')+(Number.isFinite(r.sampled_at)?fmt(r.sampled_at):'—')];
+  if(!live && Number.isFinite(r.elapsed)) details.push(tr('复检耗时 ','Replay time ')+elapsed(r.elapsed));
+  if(Number.isFinite(r.announcements)) details.push(tr('模块输出 ','Module announcements ')+r.announcements);
+  if(Number.isFinite(r.idle)) details.push(tr('未输出新模块 ','No module output for ')+elapsed(r.idle));
+  if(Number.isFinite(r.exit_code)) details.push(tr('退出码 ','Exit code ')+r.exit_code);
+  return '<div class="replayPanel"><dl>'+stats.map(([label,value,note])=>
+    '<div><dt>'+label+'</dt><dd>'+esc(value)+' <small>'+esc(note)+'</small></dd></div>').join('')+'</dl>'+
+    '<p>'+esc(details.join(' · '))+'</p>'+
+    '<p>'+tr('最后输出的模块 ','Last module reported ')+'<code>'+esc(r.last_module||'—')+'</code>'+
+    (r.last_module?tr(' · 仅供定位，无法据此判定故障模块。',' · This alone cannot identify a failing module.'):'')+'</p>'+
+    (r.warned?'<p role="status">'+tr('长时间没有新模块输出。请结合进程采样和日志判断复检状态。','No new module output for an extended period. Check process samples and logs for activity.')+'</p>':'')+
+    (r.timeout?'<p class="danger">'+tr('内核复检超时。','Kernel replay timed out.')+'</p>':'')+'</div>';
+}
 function renderAuditProgress(panel,run,now) {
   const a=run.audit_progress;
   panel.hidden=run.state!=='RUNNING' || !['audit','replay','strict'].includes(run.stage)
@@ -187,15 +222,16 @@ function renderAuditProgress(panel,run,now) {
   }
   if(valid(a.elapsed)) times.push(tr('已用时 ','Elapsed ')+elapsed(a.elapsed+(stale?0:age)));
   if(valid(a.updated)) times.push(tr('验证器心跳 ','Worker heartbeat ')+fmt(a.updated));
-  if(valid(a.idle)) times.push(tr('距上次进展 ','Since last progress ')+elapsed(a.idle+age));
+  if(!a.replay && valid(a.idle)) times.push(tr('距上次进展 ','Since last progress ')+elapsed(a.idle+age));
   // The verifier heartbeat is not evidence of theorem or kernel replay progress.
-  panel.classList.toggle('stalled',stale);
+  panel.classList.toggle('stalled',stale || (a.phase==='replay' && !!a.replay?.warned));
   const percent=known?(Math.floor(10000*a.current/a.total)/100).toFixed(2)+'%':'';
   const value=known?' max="'+a.total+'" value="'+a.current+'"':'';
   panel.innerHTML='<div class="transferHead"><strong>'+icon('running')+esc(title)+'</strong><b>'+percent+'</b></div>'+
     '<progress aria-label="'+esc(title)+'"'+value+'></progress>'+
     (details.length?'<p>'+esc(details.join(' · '))+'</p>':'')+
     '<p class="auditTimes">'+esc(times.join(' · '))+'</p>'+
+    (a.phase==='replay'?replayPanel(a.replay,true)+runLimits(run.limits):'')+
     (stale?'<p role="status">'+tr('心跳已超时，请检查验证容器。','Heartbeat overdue. Check the verifier container.')+'</p>':'');
 }
 function renderDetail(p,data) {
@@ -337,6 +373,12 @@ $('editor').onclose=()=>{
   importing++;
   $('settings').reset();
 };
+function updateLimitState() {
+  const custom=Array.from($('limits').querySelectorAll('input')).some(el=>el.value!=='');
+  $('limitState').textContent=custom?tr('已自定义','Custom'):tr('默认设置','Defaults');
+}
+$('limits').oninput=updateLimitState;
+$('limits').addEventListener('invalid',()=>{ $('limits').open=true; },true);
 function editor(p) {
   editing=p?.id||''; $('settings').reset(); $('formError').textContent='';
   $('formTitle').textContent=p?tr('编辑仓库','Edit repository'):tr('添加仓库','Add repository'); $('remove').hidden=!p;
@@ -344,6 +386,7 @@ function editor(p) {
   $('settings').elements.leanchecker.value=p?.leanchecker || 'inherit';
   $('unsafeToken').hidden=safeTransport;
   $('credentials').open=false;
+  $('limits').open=false; updateLimitState();
   $('extraChecks').open=!!p?.checks;
   credentialStatus(); checkCount();
   $('editorFields').scrollTop=0;
@@ -351,6 +394,7 @@ function editor(p) {
 }
 $('settings').onsubmit=async e=>{
   e.preventDefault(); const data=Object.fromEntries(new FormData(e.target));
+  for(const el of $('limits').querySelectorAll('input')) if(el.value!=='') data[el.name]=String(el.valueAsNumber);
   data.repo=repoName(data.repo);
   data.clear_token=$('clearToken').checked;
   const token=$('githubToken').value.trim();
@@ -577,6 +621,7 @@ function renderAudit(audit) {
   const panel=$('auditSection');
   if(!audit) {
     panel.innerHTML=detailRun?.state==='RUNNING'?'<p class="message">'+tr('验证仍在进行，结束后可查看审计报告。','Verification is still running. The audit report will appear when it finishes.')+'</p>':'<p class="message">'+tr('本次验证没有审计数据，请查看验证日志。','No audit data for this run. See the log for details.')+'</p>';
+    if($('runAuditProgress').hidden) panel.insertAdjacentHTML('beforeend',runLimits(detailRun?.limits));
     return;
   }
   const kernel={passed:tr('已通过','Passed'),failed:tr('失败','Failed'),disabled:tr('已关闭','Disabled'),unavailable:tr('工具不可用','Unavailable')};
@@ -588,6 +633,7 @@ function renderAudit(audit) {
     [tr('内核复检','Kernel replay')+(mode?' · '+mode:''),kernel[audit.leanchecker]||tr('未执行','Not run')]
   ];
   panel.innerHTML='<div class="auditStats">'+stats.map(([label,n])=>'<div>'+esc(label)+'<b>'+esc(n)+'</b></div>').join('')+'</div>'+
+    replayPanel(audit.replay)+runLimits(audit.limits||detailRun?.limits)+
     checksReport(audit.checks)+
     (audit.errors||[]).map(err=>'<p class="danger message">'+esc(localizeError(err))+'</p>').join('')+
     ((audit.unfinished_definitions||[]).length?'<p class="danger message">'+tr('未完成定义','Unfinished definitions')+' · '+esc(audit.unfinished_definitions.join(' · '))+'</p>':'')+

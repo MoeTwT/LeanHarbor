@@ -62,7 +62,7 @@ services:
     environment:
       <<: *source
       LEANCHECKER: "${LEANCHECKER:-auto}"
-      LEAN_NUM_THREADS: "2"
+      LEAN_NUM_THREADS: "${LEAN_NUM_THREADS:-2}"
     volumes:
       - mirror:/mirror:ro
       - work:/data

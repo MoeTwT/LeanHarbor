@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS by_branch ON runs(repo,branch,started);
 CREATE INDEX IF NOT EXISTS by_commit ON runs(sha);
-PRAGMA user_version=1;
+CREATE TABLE IF NOT EXISTS run_limits (run_id TEXT PRIMARY KEY, settings TEXT NOT NULL);
+PRAGMA user_version=2;
 """
 FIELDS = ("id,repo,branch,sha,subject,request,attempt,state,started,finished,"
           "duration_ms,stage,summary")
@@ -68,7 +69,7 @@ class Journal:
         conn = sqlite3.connect(self.path, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
-            if not conn.execute("PRAGMA user_version").fetchone()[0]:
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
                 conn.executescript(SCHEMA)
             if write:
                 conn.execute("BEGIN IMMEDIATE")
@@ -182,6 +183,7 @@ class Journal:
                           state,started,stage) VALUES(?,?,?,?,?,?,?,?,'RUNNING',?,'checkout')""",
                        (run_id, worker.ident, worker.repo, worker.branch, job["sha"], job["subject"],
                         job["request"], job["attempt"] + 1, int(time.time())))
+            db.execute("INSERT INTO run_limits VALUES(?,?)", (run_id, json.dumps(worker.limits)))
             return run_id, job["sha"], job["attempt"] + 1
 
     def stage(self, run_id, stage):
@@ -232,7 +234,9 @@ class Journal:
                              (run_id,)).fetchone()
             if not row:
                 return None
+            limits = db.execute("SELECT settings FROM run_limits WHERE run_id=?", (run_id,)).fetchone()
             return timed(row) | dict(
+                limits=json.loads(limits[0]) if limits else None,
                 log=zlib.decompress(row["log"]).decode() if row["log"] else "",
                 audit=json.loads(zlib.decompress(row["audit"])) if row["audit"] else None,
                 diagnostics=json.loads(row["diagnostics"] or "[]"))

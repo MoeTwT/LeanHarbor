@@ -1,5 +1,12 @@
 # LeanHarbor milestones
 
+## 0.5.3
+
+- Adjust Lean build threads, replay threads, shared and replay deadlines and the silent-module warning for each branch from the dashboard. Only future runs use the new settings.
+- Follow leanchecker process CPU, resident memory, container memory, peaks and the last module reported. A silence warning leaves the process running.
+- Record the active limits and replay diagnostics in run history, REST and MCP. Older history remains readable. An incomplete replay still fails verification.
+- Wait for active runs to finish before updating all three services together. Preserve existing volumes and credentials. The 0.5.2 MCP client remains compatible.
+
 ## 0.5.2
 
 - Log audit milestones immediately and emit a checkpoint every 100 theorems plus the final batch. Display count, speed, estimated remaining time and worker heartbeat on the dashboard and in live history.

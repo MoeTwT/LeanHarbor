@@ -24,6 +24,12 @@ languageButton.onclick = () => {
 };
 
 const labels = {
+  '资源与超时':'Resources and timeouts',
+  '仅改这些设置不会触发重跑，从本分支下次验证起生效。留空沿用默认设置。容器的 CPU 和内存上限请在 Compose 中修改。':'Changing only these settings will not trigger a rerun. They take effect on the next run of this branch. Leave blank for defaults. Set container CPU and memory limits in Compose.',
+  '构建线程数':'Build threads', '复检线程数':'Replay threads', '沿用构建线程数':'Same as build',
+  '总超时（秒）':'Run timeout (s)', '复检超时（秒）':'Replay timeout (s)', '仅受总超时限制':'Run timeout only',
+  '复检无新模块预警（秒）':'Warn after no new module output (s)',
+  '超过预警时间只提示，不会终止复检。总超时始终有效。':'This warning leaves replay running. The overall run timeout always applies.',
   'LeanHarbor · 验证工作台':'LeanHarbor · Dashboard',
   '页面':'Pages', '工作台':'Dashboard', '验证历史':'History', '实时更新':'Live', '退出':'Sign out',
   '登录 LeanHarbor':'Sign in to LeanHarbor',

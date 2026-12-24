@@ -23,6 +23,15 @@ from journal import Journal
 from transfer import Transfer
 
 
+LIMIT_RANGES = {
+    "timeout_seconds": (60, 604800),
+    "lean_num_threads": (1, 64),
+    "replay_threads": (1, 64),
+    "replay_timeout_seconds": (60, 604800),
+    "replay_warn_seconds": (10, 86400),
+}
+
+
 def log(*args):
     print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), *args, flush=True)
 
@@ -67,9 +76,10 @@ def stream(proc, timeout, output, terminal=None, transfer=None):
             transfer.tick()
 
 
-def run(*command, cwd=None, capture=False, timeout=180, output=None, transfer=None):
+def run(*command, cwd=None, capture=False, timeout=180, output=None, transfer=None, threads=None):
     with ExitStack() as stack:
-        master = slave = env = None
+        master = slave = None
+        env = dict(os.environ, LEAN_NUM_THREADS=str(threads)) if threads else None
         if transfer and transfer.kind in ("lean", "replay"):
             # Elan hides byte counts on pipes. Line-buffer verbose leanchecker
             # output too so module names reach the log even if it crashes.
@@ -79,7 +89,7 @@ def run(*command, cwd=None, capture=False, timeout=180, output=None, transfer=No
                 pass  # No devpts: preserve the download and show unknown totals.
             else:
                 stack.callback(os.close, master)
-                env = dict(os.environ, TERM="xterm")
+                env = dict(env or os.environ, TERM="xterm")
         try:
             proc = stack.enter_context(sp.Popen(
                 command, cwd=cwd, text=True, start_new_session=True, env=env,
@@ -89,6 +99,8 @@ def run(*command, cwd=None, capture=False, timeout=180, output=None, transfer=No
             if slave is not None:
                 os.close(slave)
         try:
+            if transfer and transfer.kind == "replay":
+                transfer.attach(proc.pid)
             if output:
                 stream(proc, timeout, output, master, transfer)
             else:
@@ -163,6 +175,14 @@ class Harbor:
         check_branch(self.branch)
         self.interval = int(env.get("POLL_SECONDS", "300"))
         self.timeout = int(env.get("TIMEOUT_SECONDS", "7200"))
+        threads = int(env["LEAN_NUM_THREADS"]) if env.get("LEAN_NUM_THREADS") else None
+        self.limits = dict(
+            timeout_seconds=self.timeout,
+            lean_num_threads=threads,
+            replay_threads=int(env["REPLAY_THREADS"]) if env.get("REPLAY_THREADS") else threads,
+            replay_timeout_seconds=int(env["REPLAY_TIMEOUT_SECONDS"]) if env.get("REPLAY_TIMEOUT_SECONDS") else None,
+            replay_warn_seconds=int(env.get("REPLAY_WARN_SECONDS") or 300),
+        )
         self.cache = env.get("MATHLIB_CACHE", "auto")
         strict = env.get("STRICT", "yes")
         if self.interval < 60 or self.timeout <= 0:
@@ -303,13 +323,16 @@ class Harbor:
     def progress(self, name, state="RUNNING", download=None, audit_progress=None):
         record(self.result, state, self.last, request=self.request, stage=name, run_id=self.run_id,
                started=self.started, attempt=self.attempts, leanchecker=self.checker, download=download,
-               audit_progress=audit_progress, replay_status=self.replay_status)
+               audit_progress=audit_progress, replay_status=self.replay_status, limits=self.limits)
 
     def build(self, sha):
         self.checkout(sha)
         deadline = time.monotonic() + self.timeout
 
+        replay = None
+
         def check(*cmd, stage=None):
+            nonlocal replay
             if stage:
                 step = stage
             elif cmd[0] == "lean":
@@ -332,8 +355,30 @@ class Harbor:
                 meter.tick()
             elif step in ("audit", "replay", "strict"):
                 meter = audit.AuditProgress(
-                    step, lambda data: self.progress(step, audit_progress=data), self.append)
-            run(*cmd, cwd=self.work, timeout=remaining, output=self.append, transfer=meter)
+                    step, lambda data: self.progress(step, audit_progress=data), self.append,
+                    warn_seconds=self.limits["replay_warn_seconds"])
+            if step != "replay":
+                return run(*cmd, cwd=self.work, timeout=remaining, output=self.append,
+                           transfer=meter, threads=self.limits["lean_num_threads"])
+
+            threads = self.limits["replay_threads"]
+            limit = self.limits["replay_timeout_seconds"]
+            budget = min(remaining, limit) if limit else remaining
+            bound = "replay" if budget < remaining else "total"
+            self.append(f"[Replay] Lean threads {threads or 'auto'} | budget {budget:.1f}s ({bound})\n")
+            code, timed_out = None, False
+            try:
+                run(*cmd, cwd=self.work, timeout=budget, output=self.append, transfer=meter, threads=threads)
+                code = 0
+            except sp.TimeoutExpired:
+                timed_out = True
+                self.append(f"\n[Replay] Timeout ({bound} deadline)\n")
+                raise
+            except sp.CalledProcessError as exc:
+                code = exc.returncode
+                raise
+            finally:
+                replay = meter.finish(code, timed_out)
 
         check("lean", "--version")
         fetch_mathlib(self.work, self.cache, check)
@@ -346,6 +391,9 @@ class Harbor:
         self.append("\n[Audit] Looking for compiled project modules\n")
         self.audit = audit.run_audit(self.work, check, self.checker)
         report = self.audit
+        report["limits"] = self.limits
+        if replay is not None:
+            report["replay"] = replay
         self.replay_status = report["leanchecker"]
         report["leanchecker_mode"] = self.checker
         if self.checks:
@@ -448,6 +496,13 @@ def from_project(project):
     for key in ("repo", "branch", "targets", "checks", "strict", "mathlib_cache", "poll_seconds", "request"):
         if key in project:
             env[key.upper()] = str(project[key])
+    for key, (low, high) in LIMIT_RANGES.items():
+        value = project.get(key, "")
+        if value == "":
+            continue
+        if not isinstance(value, str) or not re.fullmatch("[0-9]{1,6}", value) or not low <= int(value) <= high:
+            raise ValueError(f"{key} must be {low}–{high}")
+        env[key.upper()] = value
     if project.get("leanchecker", "inherit") != "inherit":
         env["LEANCHECKER"] = project["leanchecker"]
     worker = Harbor(env)

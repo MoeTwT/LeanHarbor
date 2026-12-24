@@ -16,7 +16,7 @@ from urllib.parse import urlsplit, parse_qs
 
 import checks
 import credentials
-from harbor import REGISTRY, from_project, projects, read
+from harbor import LIMIT_RANGES, REGISTRY, from_project, projects, read
 from journal import Journal, diagnostics
 
 STATIC = Path(__file__).with_name("web")
@@ -43,6 +43,7 @@ def normalize(data):
                    mathlib_cache=field("mathlib_cache", os.getenv("MATHLIB_CACHE", "auto")),
                    poll_seconds=field("poll_seconds", os.getenv("POLL_SECONDS", "300"), 6),
                    request=secrets.token_hex(10), paused=False)
+    project.update({key: field(key, "", 6) for key in LIMIT_RANGES})
     if any(re.search(r"(github_pat_|ghp_)[A-Za-z0-9_]{20,}", val, re.I)
            for val in project.values() if isinstance(val, str)):
         raise ValueError("请只在专用令牌栏填写 GitHub 令牌")
@@ -78,9 +79,16 @@ def update(action, data):
             entries.remove(entry)
         elif action == "edit":
             # Clients predating the new settings must not silently disable checks.
-            data = {"checks": entry.get("checks", ""),
+            data = {**{key: entry.get(key, "") for key in LIMIT_RANGES},
+                    "checks": entry.get("checks", ""),
                     "leanchecker": entry.get("leanchecker", "inherit")} | data
-            entry.update(normalize(data), paused=entry["paused"])
+            updated = normalize(data)
+            # Tuning the next run must not enqueue a duplicate of the current tip.
+            if (not data.get("github_token") and not data.get("clear_token")
+                    and all(updated[k] == entry.get(k, data.get(k)) for k in updated
+                            if k not in LIMIT_RANGES and k not in ("request", "paused"))):
+                updated["request"] = entry.get("request", "")
+            entry.update(updated, paused=entry["paused"])
         elif action in ("pause", "resume", "run"):
             entry.update(paused=action == "pause", request=secrets.token_hex(10))
         else:

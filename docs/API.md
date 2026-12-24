@@ -1,4 +1,4 @@
-# LeanHarbor v0.5.2 HTTP API
+# LeanHarbor v0.5.3 HTTP API
 
 Set a random `API_TOKEN` in the NAS project and recreate the web container. Use a dedicated secret of at least 32 printable ASCII characters. Send it in the `Authorization: Bearer <token>` header over HTTPS. Use JSON for POST requests. Omitting the token leaves machine access disabled. Do not use a GitHub token. The [Codex client](CODEX.md) handles authentication and SHA validation.
 
@@ -65,3 +65,10 @@ For a running check, use `projects[].result.audit_progress` from `/api/state` or
 - In the theorem phase, `current` and `total` count theorems and `unfinished` counts incomplete proofs encountered so far. `speed` is the average in theorems per second and `eta` estimates seconds remaining in that phase. Missing values are null. A heartbeat cannot establish that Lean itself has advanced.
 - `elapsed` and `idle` are seconds since this command started and since its last progress marker. `updated` is the Unix timestamp of the latest snapshot. The verifier publishes on checkpoints and approximately every ten seconds during long-running audit commands.
 - The v0.5.2 MCP client omits configuration markers named `request` from its projects response. Use `result.run_id` for automatic runs. The REST state response remains backward compatible.
+
+## Branch limits and kernel replay
+
+- Each project may have decimal strings `lean_num_threads`, `replay_threads`, `timeout_seconds`, `replay_timeout_seconds` and `replay_warn_seconds`. An empty or absent setting inherits the default. The web editor changes future runs. The MCP token cannot change these settings.
+- `result.limits`, run detail `limits` and the completed report's `audit.limits` contain the resolved numbers for that attempt. A null replay timeout means only the shared deadline applies. A null thread count leaves the Lean runtime default. Older runs may have no limits.
+- While replay is executing, read `audit_progress.replay`. In completed reports read `audit.replay`. The fields `elapsed` and `idle` are seconds since replay began and since the last module announcement (or start). `announcements` counts messages, not completions. `last_module` is the last name printed. `warned` indicates an extended silence. `timeout` and `exit_code` describe termination when known.
+- `sampled_at` is the Unix time in seconds of a checker sample. `cpu_percent` and `peak_cpu_percent` use one core as 100%. `rss_bytes` and `peak_rss_bytes` refer to checker processes. `memory_bytes` and `memory_limit_bytes` come from the verifier's memory cgroup. Unavailable readings are null. A crash report may contain an earlier sample. Neither resource usage nor the worker heartbeat guarantees forward progress.

@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 0.5.2](CHANGELOG.md)
+[Version 0.5.3](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -17,6 +17,26 @@ The dashboard follows your browser language. Use the language button in the head
 After Lake builds the project, the inspector logs module loading, declaration scanning, axiom checks and report writing. It flushes counts every 100 theorems and at the end. Throughput and ETA apply only to theorem checks. The dashboard and the history dialog show the last checkpoint and the worker heartbeat separately.
 
 The verifier emits a heartbeat about every ten seconds during the inspector, kernel replay and strict warning checks, even if the subprocess is silent. A heartbeat confirms that the worker is waiting. Look for a changing count to confirm progress. A complete count still leaves the report, optional kernel replay, strict build and custom checks. A verbose replay announcement names a module the checker is waiting on. Several modules can run in parallel, so the last name alone cannot identify the cause of a crash.
+
+## Branch resources and timeouts
+
+Open **Edit repository → Resources and timeouts**. The verifier reads changes when it picks up the next job on this branch. Editing only these values never queues a new run. Use **Verify now** to repeat the same commit. Clear a field to restore its default.
+
+| Setting | Range | Default in Compose |
+|---|---|---|
+| Build threads | 1–64 | 2, from `LEAN_NUM_THREADS` |
+| Replay threads | 1–64 | Build thread setting |
+| Run timeout | 60–604800 s | 7200 s, from `TIMEOUT_SECONDS` |
+| Replay timeout | 60–604800 s | Remaining run time |
+| No new module warning | 10–86400 s | 300 s, advisory only |
+
+The run clock starts after checkout. Replay ends at the earlier of its own deadline and the shared deadline. The thread setting tunes Lean's scheduler. Docker memory, CPU and process limits remain in Compose. The dashboard has no access to the Docker socket.
+
+![Example of replay diagnostics](docs/replay-en.png)
+
+During replay the verifier samples leanchecker CPU (100% per core), resident memory and container memory roughly every two seconds on Linux. Missing measurements appear as dashes. Check the timestamp and last module alongside the worker heartbeat. A silent checker may still be busy. History retains the effective settings, last available sample, peaks, timeout and exit status. A short run can end before the first sample.
+
+[See the settings form](docs/limits-en.png)
 
 ## Private repositories and additional checks
 
@@ -102,6 +122,7 @@ Use `.env` for service settings and initial branch defaults. Recreate affected s
 | STRICT | yes | Fail on all Lake build warnings, including reported uses of sorry |
 | MATHLIB_CACHE | auto | Run `lake exe cache get` when mathlib is in the manifest and dependency settings change. Use yes to force detection or no to skip |
 | TARGETS | empty | Space-separated Lake targets. If empty, check for default targets via `lake check-build` |
+| LEAN_NUM_THREADS | 2 | Default Lean worker count for builds and replay |
 | TIMEOUT_SECONDS | 7200 | Combined deadline for Lean and Lake after checkout |
 
 - Idle workers check configuration and mirrors every two seconds. Failed automatic tip builds retry after five minutes, up to three attempts. A leanchecker process exiting with 139 or -11 leaves the run failed and requires a manual retry or another commit. Explicit API requests run once.

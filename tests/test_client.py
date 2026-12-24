@@ -339,7 +339,7 @@ class TestClient(unittest.TestCase):
         replies = [json.loads(line) for line in self.cli("mcp", payload=wire).stdout.splitlines()]
         self.assertEqual([x["id"] for x in replies], [1, 2, 3, 4, 5])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.5.2")
+        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.5.3")
         self.assertEqual(len(replies[1]["result"]["tools"]), 5)
         self.assertIn("example/lean", replies[2]["result"]["content"][0]["text"])
         self.assertEqual(json.loads(replies[3]["result"]["content"][0]["text"])["state"], "PASS")

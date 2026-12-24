@@ -17,7 +17,7 @@
 </div></header>
 <section id="login" hidden>
  <img src="/harbor.svg" alt="" width="640" height="330">
- <form id="signin"><h1>登录 LeanHarbor <small>v0.5.2</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
+ <form id="signin"><h1>登录 LeanHarbor <small>v0.5.3</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
  <label>管理密码<input name="password" required type="password" placeholder="输入管理密码" autocomplete="current-password"></label>
  <div class="error" role="alert" id="loginError"></div>
  <button class="primary" data-icon="arrow">进入工作台</button></form>
@@ -140,6 +140,20 @@
   <option value="yes">强制开启 · 缺少工具时失败</option><option value="no">关闭额外复检</option>
  </select></label>
  <p id="checkerHint">仅影响此分支下次验证。关闭后仍会执行 Lean 编译和声明审计。</p>
+ <details id="limits" class="optionPanel">
+  <summary>资源与超时 <span id="limitState"></span></summary>
+  <p>仅改这些设置不会触发重跑，从本分支下次验证起生效。留空沿用默认设置。容器的 CPU 和内存上限请在 Compose 中修改。</p>
+  <div class="row">
+   <label>构建线程数<input name="lean_num_threads" type="number" min="1" max="64" placeholder="继承容器设置"></label>
+   <label>复检线程数<input name="replay_threads" type="number" min="1" max="64" placeholder="沿用构建线程数"></label>
+  </div>
+  <div class="row">
+   <label>总超时（秒）<input name="timeout_seconds" type="number" min="60" max="604800" placeholder="继承容器设置"></label>
+   <label>复检超时（秒）<input name="replay_timeout_seconds" type="number" min="60" max="604800" placeholder="仅受总超时限制"></label>
+  </div>
+  <label>复检无新模块预警（秒）<input name="replay_warn_seconds" type="number" min="10" max="86400" placeholder="300"></label>
+  <p>超过预警时间只提示，不会终止复检。总超时始终有效。</p>
+ </details>
  <details id="extraChecks" class="optionPanel">
   <summary>自定义验证步骤 <span id="checkCount"></span></summary>
   <p>常规验证通过后，在项目根目录依次执行，任一步失败即停止。最多 64 步，仅支持仓库内的 Bash 和 Python 脚本。Python 使用 -I -B。请勿填写密钥、引号或管道。</p>

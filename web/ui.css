@@ -97,6 +97,23 @@ aside{padding:20px 13px}
 :is(#transfer,.auditProgress).stalled .transferHead,#transferWarning{color:#874c06}
 :is(#transfer,.auditProgress).stalled :is(#transferBar,.auditProgress progress){background:#f3e1c1}
 .auditProgress .auditTimes{color:#52697e}
+.replayPanel{margin-top:10px;overflow-wrap:anywhere}
+.replayPanel dl{margin:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.replayPanel dl div{padding:8px 10px;background:#fff;border:1px solid var(--line);border-radius:8px}
+.replayPanel dt,.replayPanel small,.replayPanel p,.runLimits{font-size:12px;color:#52697e}
+.replayPanel dd{margin:2px 0 0;font-weight:650}
+.replayPanel small{font-weight:400;display:inline-block}
+.replayPanel p,.runLimits{margin-top:7px;line-height:1.5}
+.replayPanel code{color:#1c4a70}
+.replayPanel [role="status"]{color:#874c06;font-weight:600}
+.runLimits span{display:inline-block}
+#auditSection .runLimits{margin-bottom:12px}
+@media(max-width:550px){
+ .replayPanel dl{grid-template-columns:1fr;gap:4px}
+ .replayPanel dl div{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px;padding:5px 8px}
+ .replayPanel dd{margin:0;font-size:13px}
+ #limits .row{grid-template-columns:1fr;gap:0}
+}
 .auditProgress.stalled [role="status"]{color:#874c06}
 #stages .skipped{color:#6f818e}
 #stages .skipped span{font-weight:400;background:none;border:1px dashed var(--line)}
@@ -144,6 +161,7 @@ form p,.error:not(:empty){margin-top:16px}
 .optionPanel .credentialStatus,#meta .credentialStatus{color:var(--brand)}
 .optionPanel p{margin-top:0;line-height:1.65;font-size:12px}
 .optionPanel label{margin-top:10px}
+#limits label+p{margin-top:8px}
 .optionPanel .tokenAlert{padding:9px 11px;background:#fff1dd;color:#834100;margin-top:8px;border-radius:6px}
 #removeToken,.checkTools{display:flex;align-items:center}
 #clearToken{width:16px;height:16px;accent-color:var(--brand);margin:0}

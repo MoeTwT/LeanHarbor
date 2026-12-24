@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 import time
 
+from replay_stats import ReplayStats
+
 
 # Run with the project's toolchain. Keeping names in an input file avoids
 # interpolating repository-controlled strings into generated Lean syntax.
@@ -177,7 +179,7 @@ class AuditProgress:
         "strict": "Checking build warnings",
     }
 
-    def __init__(self, stage, publish, log, clock=time.monotonic):
+    def __init__(self, stage, publish, log, clock=time.monotonic, *, warn_seconds=300):
         self.publish, self.log, self.clock = publish, log, clock
         self.phase = "starting" if stage == "audit" else stage
         self.kind = stage
@@ -185,8 +187,42 @@ class AuditProgress:
         self.counting = None
         self.current = self.total = self.unfinished = None
         self.buffer = ""
+        if stage == "replay":
+            self.warn_seconds = warn_seconds
+            self.stats = self.last_sample = self.last_live = None
+            self.replay = dict(last_module=None, announcements=0, warned=False,
+                               timeout=False, exit_code=None, sampled_at=None,
+                               cpu_percent=None, rss_bytes=None, peak_rss_bytes=None,
+                               peak_cpu_percent=None, memory_bytes=None, memory_limit_bytes=None)
         self.log(f"[Audit] {self.phases[self.phase]}\n")
         self.tick(force=True)
+
+    def attach(self, pid):
+        self.stats = ReplayStats(pid)
+
+    def finish(self, exit_code, timeout):
+        # An exited process disappears from procfs. Retain the timestamp of the
+        # last real observation, never attribute the parent's usage to it.
+        r = self.replay
+        if self.last_live:
+            r.update(self.last_live)
+        now = self.clock()
+        r.update(exit_code=exit_code, timeout=timeout, elapsed=int(now - self.started),
+                 idle=int(now - self.changed))
+        status = f"exit={exit_code}" if exit_code is not None else "no exit code"
+        self.log(f"\n[Replay] {status} timeout={timeout} elapsed={r['elapsed']}s"
+                 f" | last announcement={r['last_module'] or '-'} ({r['idle']}s ago)"
+                 f" | sample={r['sampled_at'] or '-'} | {self.resources()}\n")
+        return r.copy()
+
+    def resources(self):
+        def metric(key, unit):
+            value = self.replay[key]
+            return f"{value}{unit}" if value is not None else "n/a"
+
+        return (f"CPU={metric('cpu_percent', '%')} (peak {metric('peak_cpu_percent', '%')})"
+                f" | RSS={metric('rss_bytes', ' B')} (peak {metric('peak_rss_bytes', ' B')})"
+                f" | cgroup={metric('memory_bytes', ' B')}/{metric('memory_limit_bytes', ' B')}")
 
     def feed(self, text):
         if self.phase == "strict":
@@ -198,8 +234,10 @@ class AuditProgress:
         for line in lines:
             if self.phase == "replay":
                 # Verbose replay logs announce modules, not completed checks.
-                if line.startswith("replaying "):
+                if line.startswith("replaying ") and (module := line[10:].strip()):
                     self.changed = self.clock()
+                    self.replay.update(last_module=module[:256], warned=False,
+                                       announcements=self.replay["announcements"] + 1)
                 continue
             if not line.startswith("[Audit] "):
                 continue
@@ -231,9 +269,25 @@ class AuditProgress:
     def tick(self, force=False):
         now = self.clock()
         beat = now - self.last_beat >= 10
+        elapsed, idle = int(now - self.started), int(now - self.changed)
+        extra = {}
+        if self.phase == "replay":
+            r = self.replay
+            if self.stats and (self.last_sample is None or now - self.last_sample >= 2):
+                self.last_sample = now
+                sample = self.stats.sample()
+                r.update(sample)
+                if sample["sampled_at"] is not None:
+                    self.last_live = sample
+                force = True
+            if idle >= self.warn_seconds and not r["warned"]:
+                self.log(f"\n[Replay] Warning: no new module announcement for {idle}s."
+                         " Replay continues. Check CPU and memory.\n")
+                r["warned"] = force = True
+            r.update(elapsed=elapsed, idle=idle)
+            extra["replay"] = r.copy()
         if not beat and not force:
             return
-        elapsed, idle = int(now - self.started), int(now - self.changed)
         speed = eta = None
         if self.phase == "theorems" and self.current and now > self.counting and idle < 60:
             rate = self.current / (now - self.counting)
@@ -242,8 +296,10 @@ class AuditProgress:
         if beat:
             self.last_beat = now
             count = f" | {self.current}/{self.total}" if self.total is not None else ""
+            if self.phase == "replay":
+                count += f" | {self.resources()}"
             self.log(f"\n[Audit] Heartbeat | {self.phases[self.phase]}{count} | elapsed {elapsed}s"
                      f" | last checkpoint {idle}s ago\n")
         self.publish(dict(phase=self.phase, current=self.current, total=self.total,
                           unfinished=self.unfinished, elapsed=elapsed, idle=idle, speed=speed,
-                          eta=eta, updated=int(time.time())))
+                          eta=eta, updated=int(time.time()), **extra))
