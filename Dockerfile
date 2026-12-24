@@ -8,7 +8,9 @@ RUN curl -fsSL --retry 3 https://github.com/leanprover/elan/releases/download/v4
     tar xzf /tmp/elan.tar.gz -C /tmp && ELAN_HOME=/opt/elan /tmp/elan-init -y --no-modify-path --default-toolchain none && \
     chmod 755 /opt/elan /opt/elan/bin && rm /tmp/elan-init /tmp/elan.tar.gz
 WORKDIR /home/checker
-COPY harbor.py /opt/harbor.py
-RUN chmod 644 /opt/harbor.py
+COPY harbor.py dashboard.py /opt/
+COPY web /opt/web
+RUN chmod 644 /opt/harbor.py /opt/dashboard.py && chmod -R a+rX /opt/web && \
+    install -d -o checker -g checker /registry /reports
 USER checker
 ENTRYPOINT ["python3", "/opt/harbor.py"]

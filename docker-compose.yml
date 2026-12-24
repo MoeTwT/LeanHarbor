@@ -16,13 +16,35 @@ x-source: &source
   BRANCH: "${BRANCH:-main}"
   POLL_SECONDS: "${POLL_SECONDS:-300}"
 
+  REPORT_ROOT: /reports
+  STRICT: "${STRICT:-yes}"
+  MATHLIB_CACHE: "${MATHLIB_CACHE:-auto}"
+  TARGETS: "${TARGETS:-}"
+  TIMEOUT_SECONDS: "${TIMEOUT_SECONDS:-7200}"
+
 services:
+  web:
+    <<: *base
+    entrypoint: ["python3", "/opt/dashboard.py"]
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8787}:8787"
+    environment:
+      <<: *source
+      WEB_PASSWORD: "${WEB_PASSWORD:-}"
+    volumes:
+      - registry:/registry
+      - mirror:/mirror:ro
+      - reports:/reports:ro
+    mem_limit: 256m
+    pids_limit: 100
+
   sync:
     <<: *base
     command: ["sync"]
     environment: *source
     volumes:
       - mirror:/mirror
+      - registry:/registry:ro
       - ./secrets:/run/leanharbor:ro
     mem_limit: 512m
     cpus: 0.5
@@ -35,13 +57,11 @@ services:
     environment:
       <<: *source
       LEAN_NUM_THREADS: "2"
-      STRICT: "${STRICT:-yes}"
-      MATHLIB_CACHE: "${MATHLIB_CACHE:-auto}"
-      TARGETS: "${TARGETS:-}"
-      TIMEOUT_SECONDS: "${TIMEOUT_SECONDS:-7200}"
     volumes:
       - mirror:/mirror:ro
       - work:/data
+      - reports:/reports
+      - registry:/registry:ro
     mem_limit: 8g
     cpus: 2.0
     pids_limit: 512
@@ -49,3 +69,5 @@ services:
 volumes:
   mirror:
   work:
+  registry:
+  reports:

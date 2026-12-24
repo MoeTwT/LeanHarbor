@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LeanHarbor · 验证工作台</title>
+<link rel="icon" href="/harbor.svg"><link rel="stylesheet" href="/ui.css"><script defer src="/ui.js"></script>
+</head>
+<body>
+<header><div class="bar wrap">
+ <strong class="brand"><svg viewBox="0 0 38 36" width="35" height="35" fill="currentColor" aria-hidden="true"><path d="M18 1v23H1z"/><path d="M21 9v15h14z" fill="#57baac"/><path d="M1 27h35l-7 7H9z"/></svg>LeanHarbor</strong>
+ <div id="session" hidden><small id="online"><i></i> 实时更新</small><button id="exit" class="plain" data-icon="logout">退出</button></div>
+</div></header>
+<section id="login" hidden>
+ <img src="/harbor.svg" alt="" width="640" height="330">
+ <form id="signin"><h1>登录 LeanHarbor</h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
+ <label>管理密码<input name="password" required type="password" placeholder="输入管理密码" autocomplete="current-password"></label>
+ <div class="error" role="alert" id="loginError"></div>
+ <button class="primary" data-icon="arrow">进入工作台</button></form>
+</section>
+<main class="wrap" hidden>
+ <div class="heading"><div><h1>验证工作台</h1><p id="updated"></p></div><button class="primary" id="add" data-icon="plus">添加仓库</button></div>
+ <div id="summary"></div>
+ <div id="empty" class="card" hidden><img src="/harbor.svg" alt=""><h2>连接第一个 Lean 仓库</h2><p>添加可信的 GitHub 分支，自动拉取并验证最新提交。</p><button id="start" class="primary" data-icon="plus">添加仓库</button></div>
+ <div class="layout" id="layout">
+  <aside class="card">
+   <div class="asideTitle"><h2>仓库列表</h2><span id="count"></span></div>
+   <label class="search" data-icon="search"><input id="search" aria-label="搜索仓库或分支" type="search" placeholder="搜索仓库或分支"></label>
+   <div id="repos"></div>
+  </aside>
+  <section class="card" id="detail">
+   <div class="detailHead"><div id="info"></div>
+    <div class="actions"><button id="run" class="outline" data-icon="play">立即验证</button>
+     <button class="plain" id="edit" title="编辑仓库" aria-label="编辑仓库" data-icon="settings"></button></div>
+   </div>
+   <div id="meta"></div>
+   <div id="stages"></div>
+   <div class="logbar"><h2>验证日志</h2><span id="duration"></span>
+    <div class="logtools">
+     <button class="plain" id="errors" aria-pressed="false" data-icon="filter">仅错误</button>
+     <button class="plain" id="follow" aria-pressed="true" data-icon="down">跟随</button>
+     <button class="plain" id="copy" title="复制日志" aria-label="复制日志" data-icon="copy"></button>
+     <button class="plain" id="download" title="下载日志" aria-label="下载日志" data-icon="download"></button>
+    </div>
+   </div>
+   <div id="terminal" role="region" aria-label="实时验证日志" tabindex="0"><pre id="logs"></pre></div>
+   <div class="foot"><span id="logsha"></span><button class="plain" id="pause"></button></div>
+  </section>
+ </div>
+</main>
+<dialog id="editor"><form id="settings">
+ <div class="dialogHead"><h2 id="formTitle"></h2><button type="button" class="plain close" aria-label="关闭" data-icon="close"></button></div>
+ <label>GitHub 仓库<input required name="repo" placeholder="owner/repository 或 GitHub 链接" maxlength="160" autocomplete="off"></label>
+ <div class="row"><label>分支<input required name="branch" value="main" maxlength="160"></label><label>轮询间隔（秒）<input required name="poll_seconds" type="number" value="300" min="60" max="999999"></label></div>
+ <label>Lake 构建目标<input name="targets" placeholder="留空使用默认目标，多个目标用空格分隔" maxlength="512"></label>
+ <div class="row"><label>严格模式<select name="strict"><option value="yes">警告视为失败</option><option value="no">允许警告</option></select></label>
+ <label>Mathlib 缓存<select name="mathlib_cache"><option value="auto">自动检测</option><option value="yes">启用</option><option value="no">关闭</option></select></label></div>
+ <p>仅添加可信的仓库和分支，构建过程会执行项目代码。私有仓库需预先在 NAS 上配置只读令牌。</p>
+ <div class="error" role="alert" id="formError"></div>
+ <div class="dialogFoot"><button type="button" class="plain danger" id="remove">移除仓库</button><button type="button" class="outline close">取消</button><button class="primary">保存</button></div>
+</form></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

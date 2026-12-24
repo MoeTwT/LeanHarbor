@@ -11,3 +11,20 @@ Restrict folder access to the administrator and the container's read-only access
 The sync container mounts only the designated secrets directory and the writable mirror. The verifier mounts the mirror read-only and a separate work volume. It never receives the repository token. Both run without root privileges or a Docker socket. Do not share a Compose project or its volumes between different trust domains. Protect logs, backups and cached source code as carefully as your repository.
 
 Revoke exposed tokens immediately and replace the local file. Check the next sync. Report vulnerabilities privately through GitHub private vulnerability reporting if enabled. Never attach secrets, private source or unredacted logs to a public issue.
+
+## Dashboard
+
+The web service is a single administrator interface for one trust domain. It
+binds to loopback by default. Use a unique high-entropy WEB_PASSWORD, restrict
+access to the .env file and Docker daemon, and terminate HTTPS at a trusted
+proxy. HTTP alone exposes credentials and logs to network observers. Never
+expose this service directly to the public Internet. Login sessions expire
+after 12 hours or on web service restart. A blank or short password locks the
+dashboard. Rotate the password by editing .env and recreating web.
+
+The web service writes the registry and reads the mirror and reports. Sync and
+verify mount the registry read-only. The verifier shares one writable work
+volume across projects and can see the source of every monitored branch.
+All monitored private repositories share the same read-only token. Use
+separate deployments for projects that must be isolated from one another.
+Removing monitoring retains local data. Restrict access to volumes and backups.

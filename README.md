@@ -2,18 +2,13 @@
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
-LeanHarbor watches one trusted GitHub branch and builds its latest Lean 4 project on your own x86-64 Linux machine or NAS. It works behind a home router with no inbound ports, webhooks or GitHub Actions runner.
+LeanHarbor monitors trusted GitHub repositories and verifies their latest Lean 4 commits on your x86-64 Linux machine or NAS. Manage branches, trigger checks and follow Lake output in a Chinese-language dashboard. No GitHub Actions runner, webhook or public port is required.
 
-```text
-GitHub branch  ←  sync  →  local Git mirror  →  verify  →  logs + JSON status
-                  │                             │
-             read-only token              Elan + Lake cache
-              (optional)                   (persistent)
-```
+![Two sample Lean repositories with a failed proof](docs/dashboard.png)
 
 ## Quick start
 
-Use Docker Engine and Docker Compose v2. The **target repository** must contain a root `lean-toolchain` and `lakefile.toml` or `lakefile.lean`. Pin the toolchain and commit `lake-manifest.json` for reproducible dependencies.
+Use Docker Compose v2. Each proof repository needs a root `lean-toolchain` and `lakefile.toml` or `lakefile.lean`. Pin the toolchain and commit `lake-manifest.json` for reproducible dependencies.
 
 ```sh
 git clone https://github.com/MoeTwT/LeanHarbor.git
@@ -21,28 +16,40 @@ cd LeanHarbor
 cp .env.example .env
 ```
 
-Set `REPO` and `BRANCH` in `.env` to your **proof project**, for example `REPO=alice/my-proofs` and `BRANCH=main`. For a private repository, see [credentials](SECURITY.md) first.
+Set `WEB_PASSWORD` in `.env` to a unique random password of at least 12 characters. Leave `REPO=OWNER/REPO` to start with an empty dashboard. For private repositories, set up [read-only credentials](SECURITY.md) first.
 
 ```sh
 docker compose up -d --build
 docker compose logs -f sync verify
 ```
 
-The first run downloads the image, Lean toolchain and project dependencies. After a successful build, the `SYNC` and `PASS` lines should show the same full commit SHA. Compare it with the branch on GitHub.
+Open [the local dashboard](http://127.0.0.1:8787) and sign in. For NAS access set `WEB_BIND` to the NAS LAN IPv4 address and visit that address on port 8787. Use a trusted network and an HTTPS reverse proxy. Never forward this port directly to the Internet.
+
+- Select **添加仓库** to add an owner/repository or GitHub URL and exact branch. Use the sliders button to edit settings or remove monitoring. Multiple branches of a repository can be tracked separately.
+- **立即验证** requests a fresh fetch and rebuild, even at the same SHA. A single worker handles jobs in rotation. Pausing or removing a branch prevents future jobs and leaves running jobs and caches intact.
+- The dashboard polls every two seconds. It shows the build phase, elapsed time and Lake task counts when available. Select **仅错误** for errors, warnings and nearby lines. Copy visible text or download the latest 128 KiB of output. Each new attempt replaces the previous log for that branch.
+- Compare the displayed SHA to GitHub before relying on the result. An older log may remain visible while another commit waits. The service does not write PR statuses back to GitHub.
+
+## Upgrade from single-branch mode
+
+Preserve your existing project name, volumes, `.env` and secrets. Add the three WEB settings below, update the files and rebuild all three services with `docker compose up -d --build`. On first unlocked start, the existing branch settings seed a registry in the `registry` volume. Manage subsequent branch changes in the dashboard. An empty registry stays empty after restart. Without a password the UI is locked and workers use the saved registry or, if none exists, the original single-branch environment configuration.
 
 ```sh
 docker compose exec -T verify python3 /opt/harbor.py status
 ```
 
-This prints JSON and exits with code 0 only for `PASS` at the latest successfully polled SHA. The top-level state is `WAIT`, `PENDING`, `RUNNING`, `PASS`, `FAIL`, `ERROR` (sync failed) or `STALE` (no fresh sync for two polling intervals). The nested result can belong to an older commit. Timestamps are Unix seconds. There is no web UI or GitHub status write-back.
+The CLI prints a JSON object for one branch or an array otherwise. Exit code 0 requires a non-empty list with every branch active and passing. Check the outer state and the paused flag. The nested result can belong to an older commit. Timestamps are Unix seconds.
 
 ## Configuration
 
-Change `.env` and run `docker compose up -d` to apply the new settings.
+Use `.env` for service settings and initial branch defaults. Recreate affected services after changes.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| REPO | required | GitHub.com owner/repository, without URL or .git |
+| WEB_PASSWORD | empty | Locks the UI unless at least 12 characters are configured |
+| WEB_BIND | 127.0.0.1 | Host interface for the dashboard |
+| WEB_PORT | 8787 | Host TCP port |
+| REPO | optional | GitHub.com owner/repository, without URL or .git |
 | BRANCH | main | Exact branch name |
 | POLL_SECONDS | 300 | Seconds between fetches, minimum 60 |
 | STRICT | yes | Fail on all Lake build warnings, including reported uses of sorry |
@@ -50,9 +57,9 @@ Change `.env` and run `docker compose up -d` to apply the new settings.
 | TARGETS | empty | Space-separated Lake targets. If empty, check for default targets via `lake check-build` |
 | TIMEOUT_SECONDS | 7200 | Combined deadline for Lean and Lake after checkout |
 
-- The verifier checks the mirror every 15 seconds. Intermediate pushes may be skipped. Failures retry after five minutes, up to three attempts per SHA. Restart the verifier to run the current tip again with `docker compose restart verify`.
+- Idle workers check configuration and mirrors every two seconds. Intermediate pushes may be skipped. Failures retry after five minutes, up to three attempts per SHA. Restarting the verifier queues all active branches again.
 - The verifier defaults to 2 CPUs, 8 GiB RAM and 2 Lean threads. Sync is capped at 0.5 CPU and 512 MiB. Adjust these in [docker-compose.yml](docker-compose.yml). Check free space before downloading mathlib.
-- Named volumes keep Git, toolchains, dependencies and incremental builds across restarts. Use `docker compose down` to stop and keep volumes. Removing volumes deletes cached data.
+- Named volumes keep the registry, latest reports, Git, toolchains, dependencies and incremental builds across restarts. Use `docker compose down` to stop and keep volumes. Removing volumes deletes cached data.
 - Only public dependencies are supported. Submodules, Git LFS and monorepo subdirectories need additional setup.
 
 ## What PASS means
