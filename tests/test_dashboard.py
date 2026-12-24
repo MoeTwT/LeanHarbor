@@ -116,6 +116,30 @@ class TestDashboard(unittest.TestCase):
         self.request("pause", project)
         self.assertEqual(self.request(lookup)["state"], "ERROR")
 
+    def test_write_only_credentials_and_checks(self):
+        import credentials
+        import secrets
+        keydir = self.path.parent / "keys"
+        keydir.mkdir()
+        self.enterContext(patch.object(credentials, "ROOT", keydir))
+        private = "github_pat_" + secrets.token_hex(32)
+        self.login()
+        data = {"repo": "Test/Private", "checks": "scripts/verify.sh", "github_token": private}
+        item = self.request("add", data)
+        row = self.request("state")["projects"][0]
+        self.assertTrue(row["has_token"])
+        self.assertNotIn(private, json.dumps(row))
+        self.assertEqual(row["checks"], "bash scripts/verify.sh")
+        self.request("edit", item | {"repo": data["repo"]})
+        self.assertEqual(self.request("state")["projects"][0]["checks"], row["checks"])
+        self.request("edit", item | data | {"checks": "test.sh " + private}, code=400)
+        self.request("edit", item | data | {"checks": "bash -c nope"}, code=400)
+        self.request("logout", {})
+        self.token = "a" * 48
+        self.enterContext(patch.object(dashboard, "API_TOKEN", self.token))
+        self.request("edit", item | data, code=401)
+        self.assertNotIn(private, json.dumps(self.request("state")))
+
     def test_queue(self):
         queue = Scheduler("sync")
         first, second = (Mock(interval=300), Mock(interval=300))

@@ -36,6 +36,7 @@ services:
     volumes:
       - journal:/journal
       - registry:/registry
+      - credentials:/credentials
       - mirror:/mirror:ro
       - reports:/reports:ro
     mem_limit: 256m
@@ -50,8 +51,8 @@ services:
       - journal:/journal
       - registry:/registry:ro
       - ./secrets:/run/leanharbor:ro
+      - credentials:/credentials:ro
     mem_limit: 512m
-    cpus: 0.5
     pids_limit: 100
 
   verify:
@@ -69,12 +70,12 @@ services:
       - journal:/journal
       - registry:/registry:ro
     mem_limit: 8g
-    cpus: 2.0
     pids_limit: 512
 
 volumes:
   mirror:
   work:
   registry:
+  credentials:
   reports:
   journal:

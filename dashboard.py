@@ -14,6 +14,8 @@ import threading
 import time
 from urllib.parse import urlsplit, parse_qs
 
+import checks
+import credentials
 from harbor import REGISTRY, from_project, projects, read
 from journal import Journal, diagnostics
 
@@ -34,11 +36,15 @@ def normalize(data):
         return value.strip()
 
     project = dict(repo=field("repo"), branch=field("branch", "main"),
+                   checks=checks.normalize(data.get("checks", "")),
                    targets=field("targets", os.getenv("TARGETS", ""), 512),
                    strict=field("strict", os.getenv("STRICT", "yes")),
                    mathlib_cache=field("mathlib_cache", os.getenv("MATHLIB_CACHE", "auto")),
                    poll_seconds=field("poll_seconds", os.getenv("POLL_SECONDS", "300"), 6),
                    request=secrets.token_hex(10), paused=False)
+    if any(re.search(r"(github_pat_|ghp_)[A-Za-z0-9_]{20,}", val, re.I)
+           for val in project.values() if isinstance(val, str)):
+        raise ValueError("请只在专用令牌栏填写 GitHub 令牌")
     if not project["poll_seconds"].isdigit():
         raise ValueError("轮询间隔必须是正整数")
     try:
@@ -56,6 +62,7 @@ def save(entries):
 
 def update(action, data):
     entries = projects(REGISTRY)
+    old_key = ""
     if action == "add":
         entry = normalize(data)
         entries.append(entry)
@@ -64,9 +71,13 @@ def update(action, data):
         if not entry:
             raise ValueError("仓库已移除，请刷新页面")
         previous_id = entry["id"]
+        previous_repo = entry["repo"]
+        old_key = entry.get("_credential", "")
         if action == "remove":
             entries.remove(entry)
         elif action == "edit":
+            # Clients predating the new settings must not silently disable checks.
+            data = {"checks": entry.get("checks", "")} | data
             entry.update(normalize(data), paused=entry["paused"])
         elif action in ("pause", "resume", "run"):
             entry.update(paused=action == "pause", request=secrets.token_hex(10))
@@ -75,7 +86,27 @@ def update(action, data):
     keys = {(p["repo"].lower(), p["branch"]) for p in entries}
     if len(keys) != len(entries):
         raise ValueError("该仓库的这个分支已在列表中")
-    save(entries)
+    new_key = ""
+    try:
+        if action in ("add", "edit"):
+            token = data.get("github_token", "")
+            clear = data.get("clear_token", False)
+            if not isinstance(token, str) or type(clear) is not bool or (token.strip() and clear):
+                raise ValueError("令牌设置无效")
+            if clear or (action == "edit" and previous_repo.lower() != entry["repo"].lower()):
+                entry.pop("_credential", None)
+                entry["no_legacy"] = True
+            if token.strip():
+                new_key = credentials.create(token.strip())
+                entry["_credential"] = new_key
+                entry["no_legacy"] = True
+        save(entries)
+    except BaseException:
+        # An unsaved replacement must never destroy the active credential.
+        credentials.discard(new_key)
+        raise
+    if action == "remove" or old_key != entry.get("_credential", ""):
+        credentials.discard(old_key)
     if action != "add" and (action in ("remove", "pause") or previous_id != entry["id"]):
         Journal().cancel_requests(previous_id)
     return {"id": entry["id"]}
@@ -145,7 +176,10 @@ def dashboard(selected):
         result = worker.status()
         if project.get("paused"):
             result["state"] = "PAUSED"
-        rows.append(project | result)
+        row = project | result
+        row["has_token"] = bool(row.pop("_credential", ""))
+        row.pop("no_legacy", None)
+        rows.append(row)
         if worker.ident == selected:
             selected_log = tail(worker.logfile)
     return {"projects": rows, "log": selected_log, "now": int(time.time()), "metrics": metrics()}
@@ -238,7 +272,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, {"error": "Use a valid API token for verification"})
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 8192:
+            if not 0 < size <= 65536:
                 return self.respond(413, {})
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
@@ -257,6 +291,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(404, {})
                 result = update(self.path[5:], data)
             self.respond(200, result)
+        except OSError:
+            self.respond(500, {"error": "配置或凭据写入失败，请检查 registry 和 credentials 数据卷的挂载与权限。"})
         except (ValueError, RecursionError) as exc:
             self.respond(400, {"error": str(exc)})
 

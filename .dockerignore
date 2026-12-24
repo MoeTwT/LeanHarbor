@@ -6,3 +6,5 @@
 !web/*
 !journal.py
 !audit.py
+!checks.py
+!credentials.py

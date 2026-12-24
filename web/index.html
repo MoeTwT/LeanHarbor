@@ -16,7 +16,7 @@
 </div></header>
 <section id="login" hidden>
  <img src="/harbor.svg" alt="" width="640" height="330">
- <form id="signin"><h1>登录 LeanHarbor</h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
+ <form id="signin"><h1>登录 LeanHarbor <small>v0.5.0</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
  <label>管理密码<input name="password" required type="password" placeholder="输入管理密码" autocomplete="current-password"></label>
  <div class="error" role="alert" id="loginError"></div>
  <button class="primary" data-icon="arrow">进入工作台</button></form>
@@ -111,16 +111,31 @@
   <section id="auditSection" hidden></section>
  </div>
 </dialog>
-<dialog id="editor"><form id="settings">
+<dialog id="editor" aria-labelledby="formTitle"><form id="settings" autocomplete="off">
  <div class="dialogHead"><h2 id="formTitle"></h2><button type="button" class="plain close" aria-label="关闭" data-icon="close"></button></div>
+ <div id="editorFields">
  <label>GitHub 仓库<input required name="repo" placeholder="owner/repository 或 GitHub 链接" maxlength="160" autocomplete="off"></label>
  <div class="row"><label>分支<input required name="branch" value="main" maxlength="160"></label><label>轮询间隔（秒）<input required name="poll_seconds" type="number" value="300" min="60" max="999999"></label></div>
+ <details id="credentials" class="optionPanel">
+  <summary>私有仓库令牌 <span id="tokenState"></span></summary>
+  <p><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">创建 GitHub 细粒度令牌 ↗</a>，仅授权此仓库的 Contents 只读权限。令牌由同步服务使用，保存后不会在面板显示。</p>
+  <p id="unsafeToken" class="tokenAlert" hidden>当前使用 HTTP，令牌会以明文传输。建议先切换到 HTTPS 或通过 localhost 访问。</p>
+  <label id="tokenField">GitHub 令牌<input id="githubToken" type="password" placeholder="仅用于拉取私有仓库" autocomplete="new-password" spellcheck="false" autocapitalize="none" maxlength="261"></label>
+  <label id="removeToken" hidden><input type="checkbox" id="clearToken">保存时删除此分支的令牌</label>
+ </details>
  <label>Lake 构建目标<input name="targets" placeholder="留空使用默认目标，多个目标用空格分隔" maxlength="512"></label>
  <div class="row"><label>严格模式<select name="strict"><option value="yes">警告视为失败</option><option value="no">允许警告</option></select></label>
  <label>Mathlib 缓存<select name="mathlib_cache"><option value="auto">自动检测</option><option value="yes">启用</option><option value="no">关闭</option></select></label></div>
- <p>仅添加可信的仓库和分支，构建过程会执行项目代码。私有仓库需预先在 NAS 上配置只读令牌。</p>
+ <details id="extraChecks" class="optionPanel">
+  <summary>自定义验证步骤 <span id="checkCount"></span></summary>
+  <p>常规验证通过后，在项目根目录依次执行，任一步失败即停止。最多 64 步，仅支持仓库内的 Bash 和 Python 脚本。Python 使用 -I -B。请勿填写密钥、引号或管道。</p>
+  <div class="checkTools"><label for="checks">每行一条命令</label><button id="importChecks" type="button" class="plain">导入文本文件</button><input type="file" id="checksFile" hidden accept=".txt,text/plain"></div>
+  <textarea id="checks" name="checks" rows="4" placeholder="bash scripts/verify.sh&#10;python3 -I -B scripts/check.py" spellcheck="false" autocapitalize="none" maxlength="8192"></textarea>
+ </details>
+ <p>仅添加可信的仓库和分支，构建过程会执行项目代码。</p>
+ </div>
  <div class="error" role="alert" id="formError"></div>
- <div class="dialogFoot"><button type="button" class="plain danger" id="remove">移除仓库</button><button type="button" class="outline close">取消</button><button class="primary">保存</button></div>
+ <div class="dialogFoot"><button type="button" class="plain danger" id="remove">移除仓库</button><button type="button" class="outline close">取消</button><button id="saveProject" class="primary">保存</button></div>
 </form></dialog>
 <div id="toast" role="status" hidden></div>
 </body></html>

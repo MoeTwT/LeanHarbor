@@ -1,5 +1,11 @@
 # LeanHarbor milestones
 
+## 0.5.0
+
+- Manage GitHub credentials in the repository editor, with a separate volume shared only by web and sync.
+- Import trusted Bash and Python checks, follow the active step, and inspect per-step results through history, REST and MCP.
+- [Synology Compose](compose.synology.yaml) uses the prebuilt amd64 image and avoids CPU quotas on kernels without CFS support. Preserve existing data volumes and add the credentials volume when upgrading.
+
 ## 0.4.0
 
 This combined update covers the following feature milestones. Upgrade all three containers together, preserve existing volumes, and configure a separate API token for [local Codex access](docs/CODEX.md). The new journal starts on upgrade. It cannot reconstruct logs from previous versions.

@@ -2,7 +2,7 @@
 
 [本地 Codex 接入](docs/CODEX.md) · [English](README.md) · [安全说明](SECURITY.md) · [Apache-2.0](LICENSE)
 
-在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v0.4 通过中文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
+在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v0.5 通过中文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
 
 ![两个示例仓库的验证结果及证明错误](docs/dashboard.png)
 
@@ -13,6 +13,10 @@
 - 只监控可信的分支和依赖。Lake 配置和 Lean 代码可以运行程序并访问网络。每个项目的工作目录不同，但共享验证容器和数据卷，能访问其他项目的源码。不要直接运行陌生人的 PR，也不要挂载 NAS 资料目录或 Docker 套接字。
 
 ## 在 DSM 上安装
+
+**使用已发布镜像**　下载 [群晖 Compose 文件](compose.synology.yaml)。已有项目保留原目录、项目名和卷，先备份。沿用原 .env，或直接把 YAML 中的 `"${WEB_PASSWORD:-}"` 和 `"${API_TOKEN:-}"` 整体替换为原密码和接入令牌（保留引号）。将 `"${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8787}:8787"` 换为所需的局域网 IP 和端口，例如 `"192.168.1.20:8787:8787"`。在 Container Manager 中更新项目 YAML 并重新创建三个容器。确认新增的 credentials 卷同时挂载到 web 和 sync，旧版使用共享令牌时请保留原挂载。不要删除卷。
+
+**从源码构建**
 
 1. 在套件中心安装 **Container Manager**。从 GitHub [下载源码 ZIP](https://github.com/MoeTwT/LeanHarbor/archive/refs/heads/main.zip)，用 File Station 解压到受限目录。找到同时包含 `docker-compose.yml`、`Dockerfile`、`web` 和 `secrets` 的那一层。
 2. 在同一层把 `.env.example` 复制为 `.env`。填写下列配置，第一行等号后面填入自己的随机密码，第二行换成 NAS 的实际局域网 IPv4 地址。初次安装可以保留 `REPO=OWNER/REPO`，登录面板后再添加证明项目。
@@ -63,7 +67,25 @@ LEANCHECKER=auto
 
 ### 私有仓库
 
-创建一个[细粒度令牌](https://github.com/settings/personal-access-tokens/new)，设置有效期，仅选所有需要监控的私有仓库，授予 Contents 只读权限，保留默认 Metadata 读取权限即可。将令牌单独写入 `secrets/github-token.txt` 第一行，不加引号。限制目录访问权限，仅允许管理员与同步容器读取，确认容器 UID 10001 能读到文件。令牌不能写入 YAML、仓库地址或 Git 历史。只有同步容器能读取这个目录，验证容器没有令牌，所以项目依赖需能公开下载。
+1. 创建[细粒度令牌](https://github.com/settings/personal-access-tokens/new)，仅选择需要验证的仓库，授予 Contents 只读权限，保留默认 Metadata 读取权限，设置有效期。
+2. 使用可信 HTTPS 或 SSH 隧道打开面板。局域网 HTTP 会明文传输凭据。展开「添加仓库」或「编辑仓库」中的「私有仓库令牌」，填写令牌并保存。同步成功后核对提交 SHA。
+3. 每个监控条目有单独的凭据。编辑时留空会保留原值，输入新值会轮换，勾选删除可清除。修改分支时会保留同仓库的令牌，换仓库不会沿用。移除监控会删除对应面板令牌。要彻底撤销授权还需在 GitHub 撤销令牌。
+4. 令牌以权限 0600 的普通文件存放在独立 credentials 卷，未加密。面板读写，同步服务只读，验证服务不挂载。保管好卷和备份。旧版共享令牌文件仍可挂载到 sync，逐条迁移后可移除挂载。面板令牌优先，清除面板令牌后该条目不会回退到共享令牌。项目依赖仍需能公开下载。
+
+![添加私有仓库与验证步骤](docs/editor.png)
+
+### 自定义验证步骤
+
+在「自定义验证步骤」里输入命令或导入 UTF-8 文本，每行一条，最多 64 步、8192 字符。例如仓库里已有以下两个脚本时可填入
+
+```text
+bash scripts/verify.sh
+python3 -I -B scripts/check.py Example
+```
+
+仅接受仓库内的普通 .sh 或 .py 文件，不能穿越目录、使用符号链接或传入 shell 表达式。可省略解释器，Python 固定使用 -I -B。参数限简单名称、数字和 --选项。不支持用此框填写 GitHub Actions YAML、环境变量、令牌或整段命令行。导入文件只复制命令，脚本需要已提交到待验证的版本。
+
+常规构建、审计和已启用的严格检查通过后，从仓库根目录按顺序运行脚本，和 Lean 共用超时。非零退出、超时或缺失脚本会使本次验证失败并跳过后续步骤。请在「验证历史」查看命令、各步结果和日志。仅对可信仓库启用，脚本仍能执行代码。旧提交缺少脚本时也会失败，不会自动解释原工作流条件。
 
 ## 查看结果
 
@@ -96,9 +118,9 @@ docker compose exec -T verify python3 /opt/harbor.py status
 | STRICT | yes | 使用 `lake --wfail build`，构建报告的警告都会导致失败，包括通常的 sorry 警告 |
 | TARGETS | 空 | 默认先运行 `lake check-build` 检查有无默认目标。指定多个目标可填 `TARGETS=MyLib OtherLib` |
 | MATHLIB_CACHE | auto | 从清单识别 Mathlib，首次或依赖配置变化时执行 `lake exe cache get`。yes 强制启用，no 关闭 |
-| TIMEOUT_SECONDS | 7200 | 检出代码后，Lean 和 Lake 共用的超时时间 |
+| TIMEOUT_SECONDS | 7200 | 检出代码后，构建、审计及附加步骤共用的超时时间 |
 
-验证容器默认限制为 2 核、8 GiB 内存、2 个 Lean 线程。同步容器另有 0.5 核和 512 MiB 上限。可在 Compose 文件中调整。分支参数在面板内修改，资源限制和超时等容器设置修改后需要重新部署项目。命名卷保存仓库配置、验证报告、Git 镜像、工具链和增量构建缓存，删除卷会清空这些数据。每个信任范围请使用独立项目和卷。
+验证容器默认限制为 8 GiB 内存，使用 2 个 Lean 线程。同步容器限制为 512 MiB。为兼容群晖，默认不设置 CPU CFS 配额。可在 Compose 文件中调整。分支参数在面板内修改，资源限制和超时等容器设置修改后需要重新部署项目。命名卷保存仓库配置、验证报告、Git 镜像、工具链和增量构建缓存，删除卷会清空这些数据。每个信任范围请使用独立项目和卷。
 
 ## 停用原来的 Actions 前
 

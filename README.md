@@ -1,12 +1,29 @@
 # LeanHarbor
 
-[Version 0.4.0](CHANGELOG.md)
+[Version 0.5.0](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
 LeanHarbor monitors trusted GitHub repositories and verifies their latest Lean 4 commits on your x86-64 Linux machine or NAS. Manage branches, trigger checks and follow Lake output in a Chinese-language dashboard. No GitHub Actions runner, webhook or public port is required.
 
 ![Two sample Lean repositories with a failed proof](docs/dashboard.png)
+
+## Private repositories and additional checks
+
+Use the [prebuilt Compose file](compose.synology.yaml) for Linux amd64 or build from source below. Upgrade all three services together and keep the same project name and volumes. The new `credentials` volume must be writable by web, read-only for sync and absent from verify. Retain the original sync mount if using a legacy token file.
+
+Over HTTPS or an SSH tunnel, open the repository editor to set, rotate or remove a fine-grained, read-only GitHub token per tracked branch. The UI never returns the saved value. See [credential storage and migration](SECURITY.md).
+
+![Repository editor](docs/editor.png)
+
+To run extra checks after the standard build and audit, type or import a UTF-8 file with one command per line, for example
+
+```text
+bash scripts/verify.sh
+python3 -I -B scripts/check.py Example
+```
+
+Scripts must exist at the checked-out revision. Use relative .sh or .py paths, simple positional arguments or --flags. Python always runs with -I -B. No shell expressions, symlinks, inline code or secrets. Up to 64 checks and 8192 characters. Scripts run from the project root with the remaining build timeout. A failing step fails the run and skips later steps. Review the per-step results in history and JSON reports. The service does not interpret Actions YAML or conditional expressions.
 
 ## Quick start
 
@@ -78,7 +95,7 @@ Use `.env` for service settings and initial branch defaults. Recreate affected s
 | TIMEOUT_SECONDS | 7200 | Combined deadline for Lean and Lake after checkout |
 
 - Idle workers check configuration and mirrors every two seconds. Failed automatic tip builds retry after five minutes, up to three attempts. Explicit API requests run once.
-- The verifier defaults to 2 CPUs, 8 GiB RAM and 2 Lean threads. Sync is capped at 0.5 CPU and 512 MiB. Adjust these in [docker-compose.yml](docker-compose.yml). Check free space before downloading mathlib.
+- The verifier defaults to 8 GiB RAM and 2 Lean threads. Sync is capped at 512 MiB. CPU quotas are omitted for NAS compatibility. Adjust these in [docker-compose.yml](docker-compose.yml). Check free space before downloading mathlib.
 - Named volumes keep the registry, latest reports, Git, toolchains, dependencies and incremental builds across restarts. Use `docker compose down` to stop and keep volumes. Removing volumes deletes cached data.
 - Only public dependencies are supported. Submodules, Git LFS and monorepo subdirectories need additional setup.
 

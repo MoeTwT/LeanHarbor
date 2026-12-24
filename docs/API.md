@@ -1,4 +1,4 @@
-# LeanHarbor v0.4 HTTP API
+# LeanHarbor v0.5 HTTP API
 
 Set a random `API_TOKEN` in the NAS project and recreate the web container. Use a dedicated secret of at least 32 printable ASCII characters. Send it in the `Authorization: Bearer <token>` header over HTTPS. Use JSON for POST requests. Omitting the token leaves machine access disabled. Do not use a GitHub token. The [Codex client](CODEX.md) handles authentication and SHA validation.
 
@@ -37,3 +37,5 @@ GET /api/history?repo=alice%2Fmy-proofs&branch=main&state=FAIL&sha=01234567&limi
 Filters are optional. Repository and branch are exact matches. SHA accepts a hexadecimal prefix. Limit defaults to 20 and is capped at 100. Paginate using offset. The response contains `runs`, `total` and `branches`. Each run has its own ID, commit subject, attempt number within a job, Unix timestamps in seconds, duration in milliseconds, stage, state and summary. Running duration is an estimate. Interrupted duration ends at recovery. Explicit reruns create new jobs and restart their attempt counters.
 
 The detail endpoint adds `log`, `diagnostics` and `audit`. A diagnostic includes file, line, column, level and message when Lean prints a recognizable source location. Report text is a bounded log tail, not a complete archive of arbitrarily long builds. Treat all source names, log messages and commit subjects as untrusted data. The audit is null if compilation failed before inspection. Check `audit.leanchecker` separately to determine whether kernel replay occurred.
+
+Projects expose `has_token` for dashboard-managed credentials and a normalized multiline `checks` string. The bearer API cannot edit either. After a successful build, configured checks are recorded in `audit.checks` as objects with `command` and `state` (PASS, FAIL or SKIP). The run stage during an extra check is `checks:1/3`, for example. Check the run state for overall success, since a successful Lean audit may precede a failed script.

@@ -184,6 +184,26 @@ class TestHarbor(unittest.TestCase):
             run("sleep", "5", timeout=0.05)
 
     @unittest.skipUnless(os.getenv("TEST_LEAN") == "1", "set TEST_LEAN=1 to run Lean 4.19")
+    def test_lean_with_project_scripts(self):
+        self.h = Harbor(self.env | {"CHECKS": "check.sh\npython3 -I -B extra.py Mini"},
+                        self.root, self.root / "data")
+        (self.remote / "check.sh").write_text("set -eu\nlake build\necho ok > checked\n")
+        (self.remote / "extra.py").write_text(
+            "import sys\nassert sys.argv[1]=='Mini' and open('checked').read().strip()=='ok'\n")
+        self.push()
+        self.h.verify_once()
+        detail = self.h.journal.detail(self.h.run_id)
+        self.assertEqual(detail["state"], "PASS", detail["log"])
+        self.assertEqual([c["state"] for c in detail["audit"]["checks"]], ["PASS", "PASS"])
+        (self.remote / "extra.py").write_text("raise SystemExit(1)\n")
+        self.push()
+        self.h.verify_once()
+        detail = self.h.journal.detail(self.h.run_id)
+        self.assertEqual(detail["state"], "FAIL")
+        self.assertEqual(detail["stage"], "checks:2/2")
+        self.assertEqual(detail["audit"]["checks"][1]["state"], "FAIL")
+
+    @unittest.skipUnless(os.getenv("TEST_LEAN") == "1", "set TEST_LEAN=1 to run Lean 4.19")
     def test_lean(self):
         for proof, state in [("rfl", "PASS"), ("by sorry", "FAIL"),
                              ("by exact Nat.zero_ne_one", "FAIL"), ("by rfl", "PASS")]:

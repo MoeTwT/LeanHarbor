@@ -25,6 +25,8 @@ document.querySelectorAll('[data-icon]').forEach(el => el.insertAdjacentHTML('af
 const esc = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const names = {INTERRUPTED:'已中断',PASS:'已通过',FAIL:'验证失败',RUNNING:'验证中',PAUSED:'已暂停',ERROR:'同步失败',STALE:'同步超时',PENDING:'排队中',WAIT:'等待同步'};
 const stages = [['checkout','检出代码'],['toolchain','Lean 环境'],['cache','依赖检查'],['targets','检查目标'],['build','构建验证'],['audit','证明审计'],['done','已完成']];
+const checkProgress = stage => /^checks:(\d+\/\d+)$/.exec(stage)?.[1];
+const checkLines = text => (text||'').split('\n').filter(line=>line.trim()).length;
 const problem = p => ['FAIL','ERROR','STALE'].includes(p.state);
 const badge = p => '<span class="badge '+esc(p.state)+'"><i></i>'+esc(names[p.state] || '未知')+'</span>';
 const short = sha => sha ? sha.slice(0,8) : '—';
@@ -101,6 +103,7 @@ function renderDetail(p,data) {
   const r=p.result, s=p.source;
   $('info').innerHTML='<h2>'+esc(p.repo)+'</h2>'+badge(p);
   $('meta').innerHTML='<span>'+icon('branch')+esc(p.branch)+'</span><code>'+icon('commit')+esc(short(s.sha))+'</code><span>'+icon('clock')+(s.timestamp?'同步检查 '+fmt(s.timestamp):'尚未同步')+'</span>';
+  if(p.has_token) $('meta').insertAdjacentHTML('beforeend','<span class="credentialStatus">已配置分支令牌</span>');
   const behind = r.sha && s.sha && r.sha!==s.sha;
   const pending = Math.max(0, (p.pending || 0) - (p.state==='RUNNING' ? 1 : 0));
   $('queue').hidden=!pending&&!behind;
@@ -111,7 +114,9 @@ function renderDetail(p,data) {
   const relevant=p.state==='RUNNING'||(!behind && ['FAIL','PASS'].includes(p.state));
   const flow=stages.filter(([key])=>key!=='done'
     && !(key==='targets' && p.targets) && !(key==='cache' && p.mathlib_cache==='no'));
-  const at=p.state==='PASS'?flow.length:relevant?flow.findIndex(([k])=>k===r.stage):-1;
+  const checks=relevant && checkProgress(r.stage);
+  if(p.checks || checks) flow.push(['checks','自定义验证']);
+  const at=p.state==='PASS'?flow.length:relevant?flow.findIndex(([k])=>k===(checks?'checks':r.stage)):-1;
   $('stages').innerHTML=flow.map(([key,name],i)=>{
     const phase=i<at?'complete':i===at?(problem(p)?'failed':'busy'):'';
     return '<div class="'+phase+'"><span>'+(i<at?icon('check'):phase==='failed'?icon('close'):i+1)+'</span>'+name+'</div>';
@@ -120,7 +125,7 @@ function renderDetail(p,data) {
   raw=((s.message?'ERROR  '+s.message+'\n\n':'')+previous+data.log).replace(/\x1b\[[0-9;?]*[a-zA-Z]/g,'').replace(/\r\n?/g,'\n');
   const progress=[...raw.slice(Math.max(0,raw.lastIndexOf('\n$ '))).matchAll(/\[(\d+)\/(\d+)\]/g)].pop();
   const duration=relevant&&r.started ? elapsed(Math.max(0,(p.state==='RUNNING'?data.now:r.timestamp)-r.started)):'';
-  $('duration').textContent=(p.state==='RUNNING'&&progress?'Lake '+progress[1]+'/'+progress[2]+' · ':'')+duration;
+  $('duration').textContent=(checks?'自定义验证 '+checks+' · ':p.state==='RUNNING'&&progress?'Lake '+progress[1]+'/'+progress[2]+' · ':'')+duration;
   $('logsha').textContent=r.sha?'日志提交 '+short(r.sha)+' · 第 '+r.attempt+' 次验证':'暂无验证记录';
   if(raw!==rendered) renderLogs();
   if(s.message && pressed($('follow'))) $('terminal').scrollTop=0;
@@ -149,17 +154,97 @@ async function mutate(action,data) {
   select(action==='remove'?'':result.id);
   toast(({add:'仓库已添加',edit:'设置已保存',pause:'已暂停后续任务',resume:'已恢复监控',remove:'已移除仓库',run:'已请求同步并重新验证'})[action]);
 }
+const repoName = value => value.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');
+const safeTransport = location.protocol==='https:' || ['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+function credentialStatus() {
+  const project=rows.find(p=>p.id===editing);
+  const sameRepo=project?.repo.toLowerCase()===repoName($('settings').elements.repo.value).toLowerCase();
+  const configured=sameRepo && project?.has_token;
+  $('removeToken').hidden=!configured;
+  if(!configured) $('clearToken').checked=false;
+  const clear=$('clearToken').checked;
+  const input=$('githubToken');
+  if(clear) input.value='';
+  input.disabled=clear;
+  input.placeholder=configured?'留空保留，输入新令牌可替换':'github_pat_…';
+  $('tokenState').textContent=clear?'待删除':input.value?'待保存':configured?'已配置':project?.has_token?'更换仓库后不沿用':'可选';
+  $('tokenState').className=configured&&!clear?'credentialStatus':'';
+}
+function checkCount() {
+  const count=checkLines($('checks').value);
+  $('checkCount').textContent=count?count+' 步':'可选';
+}
+function validateChecks(text) {
+  if(text.length>8192 || checkLines(text)>64) throw Error('自定义验证最多 64 步，合计不超过 8192 个字符。');
+  if(/github_pat_|ghp_/i.test(text)) throw Error('验证步骤不能包含 GitHub 令牌。');
+}
+let importing=0;
+$('importChecks').onclick=()=>$('checksFile').click();
+$('checksFile').onchange=async e=>{
+  const file=e.target.files[0];
+  if(!file) return;
+  e.target.value='';
+  const seq=++importing;
+  $('formError').textContent='';
+  try {
+    if(file.size>32768) throw Error('文件过大，请导入最多 8192 个字符的 UTF-8 文本。');
+    const text=(await file.text()).replace(/\r\n?/g,'\n').trim();
+    if(seq!==importing || !$('editor').open) return;
+    if(!text || /[\u0000\ufffd]/.test(text)) throw Error('请使用非空的 UTF-8 文本文件。');
+    validateChecks(text);
+    if($('checks').value.trim() && !confirm('用文件内容替换当前的验证步骤？')) return;
+    $('checks').value=text;
+    checkCount();
+    $('checks').focus();
+  } catch(err) {
+    if(seq===importing) $('formError').textContent=err.message;
+  }
+};
+$('checks').oninput=checkCount;
+$('settings').elements.repo.oninput=()=>{
+  $('githubToken').value='';
+  credentialStatus();
+};
+$('clearToken').onchange=$('githubToken').oninput=credentialStatus;
+$('editor').onclose=()=>{
+  importing++;
+  $('settings').reset();
+};
 function editor(p) {
   editing=p?.id||''; $('settings').reset(); $('formError').textContent='';
   $('formTitle').textContent=p?'编辑仓库':'添加仓库'; $('remove').hidden=!p;
-  if(p) for(const el of $('settings').elements) if(el.name) el.value=p[el.name];
+  if(p) for(const el of $('settings').elements) if(el.name) el.value=p[el.name]??'';
+  $('unsafeToken').hidden=safeTransport;
+  $('credentials').open=false;
+  $('extraChecks').open=!!p?.checks;
+  credentialStatus(); checkCount();
+  $('editorFields').scrollTop=0;
   $('editor').showModal();
 }
 $('settings').onsubmit=async e=>{
   e.preventDefault(); const data=Object.fromEntries(new FormData(e.target));
-  data.repo=data.repo.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');
-  try {await mutate(editing?'edit':'add',{...data,id:editing});}
-  catch(err){$('formError').textContent=err.message;}
+  data.repo=repoName(data.repo);
+  data.clear_token=$('clearToken').checked;
+  const token=$('githubToken').value.trim();
+  $('formError').textContent='';
+  try {
+    if([data.repo,data.branch,data.targets].some(value=>/(github_pat_|ghp_)[a-zA-Z0-9_]{20,}/.test(value)))
+      throw Error('请仅在「私有仓库令牌」中填写令牌。');
+    validateChecks(data.checks);
+    if(token && !data.clear_token) {
+      if(!/^(github_pat_|ghp_)[a-zA-Z0-9_]{20,250}$/.test(token)) throw Error('请使用 GitHub 个人访问令牌，建议创建只读的细粒度令牌。');
+      if(!safeTransport && !confirm('当前 HTTP 连接未加密，网络中的其他人可能读取你的 GitHub 令牌。确定继续发送？')) return;
+      data.github_token=token;
+    }
+    $('saveProject').disabled=true;
+    $('githubToken').value='';
+    credentialStatus();
+    await mutate(editing?'edit':'add',{...data,id:editing});
+  } catch(err) {
+    $('formError').textContent=err.message+(data.github_token?' 请重新输入令牌。':'');
+  } finally {
+    $('saveProject').disabled=false;
+  }
 };
 $('signin').onsubmit=async e=>{
   e.preventDefault();
@@ -351,6 +436,14 @@ function renderDiagnostics(run) {
     '<code>'+esc(d.file)+':'+esc(d.line)+':'+esc(d.column)+'</code><pre>'+esc(d.message)+'</pre></article>').join('')
     || '<p class="message">'+esc(run.summary||'没有定位到具体源码行，可查看本次验证日志。')+'</p>';
 }
+function checksReport(checks) {
+  if(!Array.isArray(checks) || !checks.length) return '';
+  const passed=checks.filter(c=>c.state==='PASS').length;
+  const labels={PASS:'通过',FAIL:'失败',SKIP:'跳过'};
+  return '<details class="checkReport"><summary>自定义验证 · '+passed+' / '+checks.length+' 步通过</summary>'+
+    checks.map(c=>'<div><span class="badge '+esc(c.state)+'">'+esc(labels[c.state]||'未知')+'</span><code>'+
+      esc(c.command)+'</code></div>').join('')+'</details>';
+}
 function renderAudit(audit) {
   const panel=$('auditSection');
   if(!audit) {
@@ -361,6 +454,7 @@ function renderAudit(audit) {
   const list=audit.theorems||[];
   const stats=[['定理',audit.theorem_count],['未完成定理',audit.unfinished_count],['依赖公理',audit.axioms.length],['内核复检',kernel[audit.leanchecker]||'未执行']];
   panel.innerHTML='<div class="auditStats">'+stats.map(([label,n])=>'<div>'+label+'<b>'+esc(n)+'</b></div>').join('')+'</div>'+
+    checksReport(audit.checks)+
     (audit.errors||[]).map(err=>'<p class="danger message">'+esc(err)+'</p>').join('')+
     ((audit.unfinished_definitions||[]).length?'<p class="danger message">未完成定义 · '+esc(audit.unfinished_definitions.join(' · '))+'</p>':'')+
     '<details class="axioms"><summary>查看公理及模块清单</summary><b>项目声明的公理</b><p>'+esc((audit.declared_axioms||[]).join(' · ')||'无')+
@@ -402,7 +496,8 @@ function renderAudit(audit) {
 }
 
 function renderRun(run) {
-  const stage=stages.find(([id])=>id===run.stage)?.[1]||run.stage||'—';
+  const checks=checkProgress(run.stage);
+  const stage=checks?'自定义验证 '+checks:stages.find(([id])=>id===run.stage)?.[1]||run.stage||'—';
   $('runTitle').innerHTML=esc(run.repo)+' '+badge(run);
   $('runMeta').innerHTML='<div class="subject">'+esc(run.subject||'无提交说明')+'</div>'+
     '<div class="shaLine"><span>'+icon('branch')+esc(run.branch)+'</span><code>'+esc(run.sha)+'</code></div>'+

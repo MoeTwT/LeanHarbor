@@ -15,6 +15,8 @@ import subprocess as sp
 import time
 
 import audit
+import checks
+import credentials
 from journal import Journal
 
 
@@ -125,6 +127,7 @@ class Harbor:
         if strict not in ("yes", "no") or self.cache not in ("auto", "yes", "no"):
             raise ValueError("Expected STRICT=yes|no and MATHLIB_CACHE=auto|yes|no")
         self.strict = strict == "yes"
+        self.checks = checks.parse(env.get("CHECKS", ""))
         self.targets = shlex.split(env.get("TARGETS", ""))
         if any(t.startswith("-") for t in self.targets):
             raise ValueError("TARGETS accepts Lake targets only")
@@ -149,13 +152,6 @@ class Harbor:
         self.run_id = None
 
     def sync_once(self):
-        # Git invokes this helper on authentication challenges only. The token
-        # never appears in argv, remote URLs, the mirror or the worker's env.
-        helper = (
-            '!f() { if test "$1" = get && test -s /run/leanharbor/github-token.txt; then '
-            't=$(tr -d "[:space:]" < /run/leanharbor/github-token.txt); '
-            'printf "username=x-access-token\\npassword=%s\\n" "$t"; fi; }; f'
-        )
         requests = self.journal.requested(self.ident)
         errors = []
 
@@ -166,7 +162,10 @@ class Harbor:
             run("git", "init", "--quiet", "--bare", str(self.mirror))
             # Upgrade existing shallow mirrors so intermediate commits are reachable.
             deepen = ["--unshallow"] if (self.mirror / "shallow").exists() else []
-            run("git", "-c", "credential.helper=" + helper, "fetch", "--quiet",
+            key = getattr(self, "credential_key", "")
+            helper = credentials.helper(self.repo, key) if key or not getattr(self, "no_legacy", False) else ""
+            run("git", "-c", "credential.helper=", "-c", "credential.useHttpPath=true",
+                "-c", "credential.helper=" + helper, "fetch", "--quiet",
                 "--no-tags", *deepen, f"https://github.com/{self.repo}.git",
                 f"+refs/heads/{self.branch}:refs/heads/latest", cwd=self.mirror, timeout=900, output=diagnostic)
             sha = run("git", "rev-parse", "--verify", "refs/heads/latest",
@@ -261,11 +260,13 @@ class Harbor:
         self.checkout(sha)
         deadline = time.monotonic() + self.timeout
 
-        def check(*cmd):
-            step = ("toolchain" if cmd[0] == "lean" else
+        def check(*cmd, stage=None):
+            step = stage or ("toolchain" if cmd[0] == "lean" else
                     {"exe": "cache", "check-build": "targets", "env": "audit", "--wfail": "audit"}.get(cmd[1], "build"))
             self.stage(step)
             self.append("\n$ " + shlex.join(cmd) + "\n")
+            if stage:
+                checks.validate_script(self.work, cmd)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Build deadline exceeded")
@@ -281,6 +282,8 @@ class Harbor:
         self.stage("audit")
         self.audit = audit.run_audit(self.work, check, self.checker)
         report = self.audit
+        if self.checks:
+            report["checks"] = [dict(command=shlex.join(argv), state="SKIP") for argv in self.checks]
         self.append(f"Audit: {report['theorem_count']} theorems, {report['unfinished_count']} "
                     f"unfinished, leanchecker={report['leanchecker']}\n")
         if report["errors"]:
@@ -289,6 +292,14 @@ class Harbor:
             raise RuntimeError("Unfinished proof or definition (sorryAx)")
         if self.strict:
             check("lake", "--wfail", "build", *self.targets)
+        for index, argv in enumerate(self.checks):
+            item = report["checks"][index]
+            try:
+                check(*argv, stage=f"checks:{index + 1}/{len(self.checks)}")
+            except Exception:
+                item["state"] = "FAIL"
+                raise
+            item["state"] = "PASS"
 
     def snapshot(self):
         source = read(self.source)
@@ -364,10 +375,13 @@ def projects(path=REGISTRY):
 
 def from_project(project):
     env = dict(os.environ)
-    for key in ("repo", "branch", "targets", "strict", "mathlib_cache", "poll_seconds", "request"):
+    for key in ("repo", "branch", "targets", "checks", "strict", "mathlib_cache", "poll_seconds", "request"):
         if key in project:
             env[key.upper()] = str(project[key])
-    return Harbor(env)
+    worker = Harbor(env)
+    worker.credential_key = project.get("_credential", "")
+    worker.no_legacy = project.get("no_legacy", False)
+    return worker
 
 
 class Scheduler:

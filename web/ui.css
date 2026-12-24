@@ -3,7 +3,7 @@
 [hidden]{display:none!important}
 body,h1,h2,p,pre{margin:0}
 body{min-height:100vh}
-button,input,select{font:inherit;color:inherit}
+button,input,select,textarea{font:inherit;color:inherit}
 button{background:none;cursor:pointer;border:0;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;gap:7px;border-radius:8px;padding:9px 14px;font-weight:550;transition:background .14s}
 button:hover{background:#e9f0f3}
 button:disabled{opacity:.48;cursor:default}
@@ -102,11 +102,32 @@ form{padding:26px}
 dialog::backdrop{background:#10213275;backdrop-filter:blur(3px)}
 .dialogHead h2{font-size:20px}
 form label{display:grid;gap:6px;font-size:13px;font-weight:550;margin-top:15px;min-width:0}
-input,select{width:100%;min-width:0;background:white;border:1px solid #cfdbe2;border-radius:8px;padding:10px 11px;font-size:14px;font-weight:400}
+input,select,textarea{width:100%;min-width:0;background:white;border:1px solid #cfdbe2;border-radius:8px;padding:10px 11px;font-size:14px;font-weight:400}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:15px}
 form p,.error:not(:empty){margin-top:16px}
 .dialogFoot{justify-content:flex-end;margin-top:22px}
 #remove{margin-right:auto}
+/* Keep the editor controls reachable when credentials and checks are expanded. */
+#editor{width:min(550px,95vw);max-height:94vh;max-height:94dvh;overflow:auto}
+#settings{display:flex;flex-direction:column;padding:0;max-height:inherit;--gutter:24px}
+#settings .dialogHead{padding:16px var(--gutter);border-bottom:1px solid var(--line)}
+#editorFields{overflow-y:auto;overscroll-behavior:contain;padding:0 var(--gutter) 16px;scroll-padding:12px}
+#settings .dialogFoot{padding:13px var(--gutter);margin:0;border-top:1px solid var(--line)}
+#formError:not(:empty){padding:10px var(--gutter);background:#fff3ef;font-size:13px;overflow-wrap:anywhere;margin:0;max-height:18vh;overflow:auto}
+.optionPanel{margin-top:15px;border-radius:9px;background:#f6f9fa;border:1px solid var(--line);padding:0 12px}
+.optionPanel[open]{padding-bottom:12px}
+.optionPanel summary{cursor:pointer;padding:11px 0;font-weight:600;font-size:13px}
+.optionPanel summary::marker,.optionPanel a,.checkTools button{color:var(--brand)}
+.optionPanel summary span{font-weight:400;font-size:12px;float:right;color:var(--muted)}
+.optionPanel .credentialStatus,#meta .credentialStatus{color:var(--brand)}
+.optionPanel p{margin-top:0;line-height:1.65;font-size:12px}
+.optionPanel label{margin-top:10px}
+.optionPanel .tokenAlert{padding:9px 11px;background:#fff1dd;color:#834100;margin-top:8px;border-radius:6px}
+#removeToken,.checkTools{display:flex;align-items:center}
+#clearToken{width:16px;height:16px;accent-color:var(--brand);margin:0}
+.checkTools{justify-content:space-between;margin:6px 0 3px;gap:6px}
+.checkTools label{margin:0}
+#checks{display:block;resize:vertical;min-height:80px;font:13px/1.65 ui-monospace,Consolas,monospace}
 #toast{position:fixed;bottom:25px;left:50%;transform:translateX(-50%);background:#102333;color:white;padding:12px 20px;border-radius:10px}
 @media(max-width:1050px){
  .layout{grid-template-columns:minmax(250px,31%) minmax(0,1fr);gap:12px}
@@ -129,6 +150,10 @@ form p,.error:not(:empty){margin-top:16px}
  .tile{width:36px;height:36px}
 }
 @media(max-width:600px){
+ #settings{--gutter:14px}
+ #settings .dialogHead,#settings .dialogFoot{padding-block:10px}
+ #settings .dialogFoot button{padding-inline:9px}
+ #settings .dialogFoot{gap:5px}
  .bar{height:58px}.brand{font-size:19px}.brand svg{width:29px}
  #online{font-size:11px;padding-right:8px}#session{gap:3px}
  h1{font-size:22px}.heading{margin:19px 0 15px}
@@ -220,6 +245,11 @@ form p,.error:not(:empty){margin-top:16px}
 .auditStats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
 .auditStats>div{padding:13px 16px;color:var(--muted);font-size:13px;background:var(--bg);border-radius:8px}
 .auditStats b{display:block;font-size:18px;color:var(--ink);margin-top:4px}
+.checkReport{margin-top:12px;padding:9px 12px;background:var(--bg);border-radius:8px;font-size:13px}
+.checkReport summary{color:var(--brand);cursor:pointer}
+.checkReport>div{display:flex;gap:10px;align-items:center;margin-top:8px}
+.checkReport code{overflow-wrap:anywhere}
+.checkReport .SKIP{color:var(--muted);background:#eaf0f4}
 .axioms{padding:14px 0;border-bottom:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}
 .axioms summary{cursor:pointer;color:var(--brand)}
 .axioms b{display:block;margin:10px 0 2px}
@@ -293,6 +323,13 @@ form p,.error:not(:empty){margin-top:16px}
  .queueCount svg{display:none}
  .actions{gap:3px}
  .timeLine{gap:3px 11px}
+}
+@media(max-width:470px){
+ #stages:has(>div:nth-child(7)){display:grid;grid-template-columns:repeat(4,1fr);gap:12px 4px}
+}
+@media(max-height:400px){
+ #settings{max-height:none}
+ #editorFields{overflow:visible}
 }
 @media(max-width:350px){
  #online{display:none}

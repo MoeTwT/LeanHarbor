@@ -1,0 +1,85 @@
+# LeanHarbor 0.5.0 · DSM / Linux amd64
+# 保持原项目名和数据卷，按原配置设置 WEB_PASSWORD、API_TOKEN 及 WEB_BIND。
+# 有 .env 时可直接沿用。没有时可将整个引号内容替换为对应设置值。
+# 通过 HTTPS 或 SSH 隧道打开面板，再为私有分支设置令牌。
+x-base: &base
+  image: lolipix/leanharbor:0.5.0
+  restart: unless-stopped
+  init: true
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-source: &source
+  REPO: "${REPO:-OWNER/REPO}"
+  BRANCH: "${BRANCH:-main}"
+  POLL_SECONDS: "${POLL_SECONDS:-300}"
+
+  JOURNAL_ROOT: /journal
+  REPORT_ROOT: /reports
+  STRICT: "${STRICT:-yes}"
+  MATHLIB_CACHE: "${MATHLIB_CACHE:-auto}"
+  TARGETS: "${TARGETS:-}"
+  TIMEOUT_SECONDS: "${TIMEOUT_SECONDS:-7200}"
+
+services:
+  web:
+    <<: *base
+    entrypoint: ["python3", "/opt/dashboard.py"]
+    ports:
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8787}:8787"
+    environment:
+      <<: *source
+      API_TOKEN: "${API_TOKEN:-}"
+      WEB_PASSWORD: "${WEB_PASSWORD:-}"
+    volumes:
+      - journal:/journal
+      - registry:/registry
+      - credentials:/credentials
+      - mirror:/mirror:ro
+      - reports:/reports:ro
+    mem_limit: 256m
+    pids_limit: 100
+
+  sync:
+    <<: *base
+    command: ["sync"]
+    environment: *source
+    volumes:
+      - mirror:/mirror
+      - journal:/journal
+      - registry:/registry:ro
+      # 如果仍使用旧版共享令牌，请保留原有的只读挂载。
+      # - ./secrets:/run/leanharbor:ro
+      - credentials:/credentials:ro
+    mem_limit: 512m
+    pids_limit: 100
+
+  verify:
+    <<: *base
+    command: ["verify"]
+    depends_on: [sync]
+    environment:
+      <<: *source
+      LEANCHECKER: "${LEANCHECKER:-auto}"
+      LEAN_NUM_THREADS: "2"
+    volumes:
+      - mirror:/mirror:ro
+      - work:/data
+      - reports:/reports
+      - journal:/journal
+      - registry:/registry:ro
+    mem_limit: 8g
+    pids_limit: 512
+
+volumes:
+  mirror:
+  work:
+  registry:
+  credentials:
+  reports:
+  journal:
