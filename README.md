@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 0.5.1](CHANGELOG.md)
+[Version 0.5.2](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -9,6 +9,14 @@ LeanHarbor monitors trusted GitHub repositories and verifies their latest Lean 4
 The dashboard follows your browser language. Use the language button in the header to save your choice. During setup it shows the Lean toolchain download size and Mathlib cache file counts when available. If the total is unknown, the progress bar stays indeterminate.
 
 ![Example of toolchain download progress](docs/download-en.png)
+
+## Following a proof audit
+
+![Illustrative audit checkpoints in the dashboard](docs/audit-en.png)
+
+After Lake builds the project, the inspector logs module loading, declaration scanning, axiom checks and report writing. It flushes counts every 100 theorems and at the end. Throughput and ETA apply only to theorem checks. The dashboard and the history dialog show the last checkpoint and the worker heartbeat separately.
+
+The verifier emits a heartbeat about every ten seconds during the inspector, kernel replay and strict warning checks, even if the subprocess is silent. A heartbeat confirms that the worker is waiting. Look for a changing count to confirm progress. A complete count still leaves the report, optional kernel replay, strict build and custom checks. A verbose replay announcement names a module the checker is waiting on. Several modules can run in parallel, so the last name alone cannot identify the cause of a crash.
 
 ## Private repositories and additional checks
 

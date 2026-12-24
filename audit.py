@@ -7,8 +7,10 @@ diagnostic, not evidence that the project imported every intended source file.
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
+import time
 
 
 # Run with the project's toolchain. Keeping names in an input file avoids
@@ -18,9 +20,20 @@ import Lean
 
 open Lean
 
+def auditLog (msg : String) : IO Unit := do
+  IO.println s!"[Audit] {msg}"
+  (← IO.getStdout).flush
+
+def theoremProgress (done total unfinished start : Nat) : IO Unit := do
+  let elapsed := ((← IO.monoMsNow) - start) / 1000
+  let pct := if total == 0 then 0 else done * 10000 / total
+  let fraction := if pct % 100 < 10 then "0" ++ toString (pct % 100) else toString (pct % 100)
+  auditLog s!"Theorems {done}/{total} ({pct / 100}.{fraction}%) | unfinished {unfinished} | elapsed {elapsed}s"
+
 def inspectModules (mods : Array Name) : CoreM Json := do
   let env ← getEnv
   let mut thms : NameSet := {}
+  let mut total := 0
   let mut declared := #[]
   let mut holes := #[]
   for mod in mods do
@@ -29,10 +42,14 @@ def inspectModules (mods : Array Name) : CoreM Json := do
     for c in env.header.moduleData[idx.toNat]!.constants do
       if c matches .thmInfo _ then
         thms := thms.insert c.name
+        total := total + 1
       else if c matches .axiomInfo _ then
         declared := declared.push c.name.toString
       else if c.getUsedConstantsAsSet.contains `sorryAx then
         holes := holes.push c.name.toString
+  auditLog s!"Found {total} theorems. Checking axiom dependencies"
+  let start ← IO.monoMsNow
+  let mut unfinished := 0
   let mut rows := #[]
   for mod in mods do
     let some idx := env.getModuleIdx? mod
@@ -46,6 +63,11 @@ def inspectModules (mods : Array Name) : CoreM Json := do
           ("dependencies", toJson (deps.map Name.toString)),
           ("axioms", toJson (ax.map Name.toString)),
           ("unfinished", toJson (ax.contains `sorryAx))])
+        if ax.contains `sorryAx then
+          unfinished := unfinished + 1
+        if rows.size % 100 == 0 || rows.size == total then
+          theoremProgress rows.size total unfinished start
+  auditLog s!"Writing report | theorems {rows.size} | unfinished {unfinished} | unfinished definitions {holes.size}"
   return Json.mkObj [
     ("theorems", toJson rows),
     ("declared_axioms", toJson declared),
@@ -56,12 +78,15 @@ def main (args : List String) : IO Unit := do
   let root ← findSysroot
   initSearchPath root
   let mods := ((← IO.FS.lines input).map String.toName)
+  auditLog s!"Loading {mods.size} Lean modules"
   let env ← importModules (mods.map fun mod => { module := mod }) {}
+  auditLog "Modules loaded. Scanning declarations"
   let (report, _) ← (inspectModules mods).toIO
     { fileName := input, fileMap := default } { env }
   let available ← (root / "bin" / "leanchecker").pathExists
   IO.FS.writeFile output (Json.mkObj [
     ("declarations", report), ("checker_available", toJson available)]).compress
+  auditLog "Declaration report written"
 """
 
 
@@ -100,7 +125,7 @@ def run_audit(work: Path, check, mode: str = "auto") -> dict:
     modules = _modules(work)
     report = dict(modules=modules, theorem_count=0, unfinished_count=0, axioms=[],
                   declared_axioms=[], unfinished_definitions=[], theorems=[],
-                  leanchecker="disabled" if mode == "no" else "unavailable",
+                  leanchecker="disabled" if mode == "no" else "not_run",
                   ok=False, errors=[])
     if not modules:
         report["errors"].append("No compiled project modules with matching Lean sources found")
@@ -121,10 +146,12 @@ def run_audit(work: Path, check, mode: str = "auto") -> dict:
         if mode != "no":
             if data["checker_available"]:
                 report["leanchecker"] = "failed"
-                check("lake", "env", "leanchecker", *_roots(modules))
+                check("lake", "env", "leanchecker", "--verbose", *_roots(modules))
                 report["leanchecker"] = "passed"
-            elif mode == "yes":
-                report["errors"].append("leanchecker required but unavailable in this toolchain")
+            else:
+                report["leanchecker"] = "unavailable"
+                if mode == "yes":
+                    report["errors"].append("leanchecker required but unavailable in this toolchain")
     except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as exc:
         if report["leanchecker"] == "failed" and isinstance(exc, subprocess.CalledProcessError):
             report["leanchecker_exit_code"] = exc.returncode
@@ -135,3 +162,88 @@ def run_audit(work: Path, check, mode: str = "auto") -> dict:
     report["ok"] = not (report["errors"] or report["unfinished_count"]
                         or report["unfinished_definitions"])
     return report
+
+
+class AuditProgress:
+    """Live telemetry only. The checker exit code and report decide the outcome."""
+
+    phases = {
+        "starting": "Starting declaration inspector",
+        "loading": "Loading Lean modules",
+        "indexing": "Scanning declarations",
+        "theorems": "Checking axiom dependencies",
+        "writing": "Writing declaration report",
+        "replay": "Running leanchecker kernel replay",
+        "strict": "Checking build warnings",
+    }
+
+    def __init__(self, stage, publish, log, clock=time.monotonic):
+        self.publish, self.log, self.clock = publish, log, clock
+        self.phase = "starting" if stage == "audit" else stage
+        self.kind = stage
+        self.started = self.changed = self.last_beat = clock()
+        self.counting = None
+        self.current = self.total = self.unfinished = None
+        self.buffer = ""
+        self.log(f"[Audit] {self.phases[self.phase]}\n")
+        self.tick(force=True)
+
+    def feed(self, text):
+        if self.phase == "strict":
+            self.tick()
+            return
+        lines = (self.buffer + text).split("\n")
+        self.buffer = lines.pop()[-512:]
+        changed = False
+        for line in lines:
+            if self.phase == "replay":
+                # Verbose replay logs announce modules, not completed checks.
+                if line.startswith("replaying "):
+                    self.changed = self.clock()
+                continue
+            if not line.startswith("[Audit] "):
+                continue
+            event = line[8:].strip()
+            if event.startswith("Loading "):
+                self.phase = "loading"
+            elif event.startswith("Modules loaded."):
+                self.phase = "indexing"
+            elif match := re.fullmatch(r"Found (\d{1,10}) theorems\. Checking axiom dependencies", event):
+                self.phase = "theorems"
+                self.current = self.unfinished = 0
+                self.total = int(match[1])
+                self.counting = self.clock()
+            elif match := re.fullmatch(
+                    r"Theorems (\d{1,10})/(\d{1,10}) \([\d.]+%\) \| unfinished (\d{1,10}) \| elapsed \d+s", event):
+                done, total, unfinished = map(int, match.groups())
+                if (self.phase != "theorems" or total != self.total or
+                        not self.current < done <= total or not self.unfinished <= unfinished <= done):
+                    continue
+                self.current, self.unfinished = done, unfinished
+            elif event.startswith("Writing report "):
+                self.phase = "writing"
+            else:
+                continue
+            self.changed = self.clock()
+            changed = True
+        self.tick(force=changed)
+
+    def tick(self, force=False):
+        now = self.clock()
+        beat = now - self.last_beat >= 10
+        if not beat and not force:
+            return
+        elapsed, idle = int(now - self.started), int(now - self.changed)
+        speed = eta = None
+        if self.phase == "theorems" and self.current and now > self.counting and idle < 60:
+            rate = self.current / (now - self.counting)
+            speed = round(rate, 3)
+            eta = round((self.total - self.current) / rate)
+        if beat:
+            self.last_beat = now
+            count = f" | {self.current}/{self.total}" if self.total is not None else ""
+            self.log(f"\n[Audit] Heartbeat | {self.phases[self.phase]}{count} | elapsed {elapsed}s"
+                     f" | last checkpoint {idle}s ago\n")
+        self.publish(dict(phase=self.phase, current=self.current, total=self.total,
+                          unfinished=self.unfinished, elapsed=elapsed, idle=idle, speed=speed,
+                          eta=eta, updated=int(time.time())))

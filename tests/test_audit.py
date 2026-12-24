@@ -50,7 +50,7 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(run_audit(self.work, fake_check, "no")["leanchecker"], "disabled")
         self.assertEqual(len(calls), 3)
         self.assertEqual(run_audit(self.work, fake_check)["leanchecker"], "passed")
-        self.assertEqual(calls[-1], ("lake", "env", "leanchecker", "A", "Other"))
+        self.assertEqual(calls[-1], ("lake", "env", "leanchecker", "--verbose", "A", "Other"))
         fail = 139
         report = run_audit(self.work, fake_check)
         self.assertFalse(report["ok"])

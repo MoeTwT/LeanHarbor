@@ -164,9 +164,16 @@ def report(run_id):
     result = Journal().detail(run_id)
     if result and result["state"] == "RUNNING":
         worker = from_project(result)
-        if read(worker.result).get("run_id") == run_id:
-            result["log"] = tail(worker.logfile)
-            result["diagnostics"] = diagnostics(result["log"])
+        result["now"] = int(time.time())
+        live = read(worker.result)
+        if live.get("run_id") == run_id:
+            log = tail(worker.logfile)
+            if read(worker.result).get("run_id") == run_id:
+                result["log"] = log
+                result["diagnostics"] = diagnostics(log)
+                if live.get("state") == "RUNNING" and live.get("stage") == result["stage"]:
+                    result["audit_progress"] = live.get("audit_progress")
+                    result["replay_status"] = live.get("replay_status")
     return result
 
 

@@ -30,7 +30,8 @@ const names = {
 };
 const stages = [
   ['checkout',tr('检出代码','Checkout')],['toolchain',tr('Lean 环境','Toolchain')],['cache',tr('依赖检查','Dependencies')],
-  ['targets',tr('检查目标','Targets')],['build',tr('构建验证','Build')],['audit',tr('证明审计','Audit')],['done',tr('已完成','Done')]
+  ['targets',tr('检查目标','Targets')],['build',tr('构建验证','Build')],['audit',tr('声明检查','Declarations')],
+  ['replay',tr('内核复检','Replay')],['strict',tr('严格检查','Strict')],['done',tr('已完成','Done')]
 ];
 const checkProgress = stage => /^checks:(\d+\/\d+)$/.exec(stage)?.[1];
 const checkLines = text => (text||'').split('\n').filter(line=>line.trim()).length;
@@ -78,11 +79,11 @@ async function refresh() {
     $('empty').hidden=!!rows.length; $('layout').hidden=!rows.length;
     renderSummary(); renderMetrics(data.metrics, data.now); renderList();
     if(current()) renderDetail(current(),data);
-    else $('transfer').hidden=true;
+    else $('auditProgress').hidden=$('transfer').hidden=true;
   } catch(e) {
     if(seq!==sequence) return;
     $('online').textContent=tr('连接中断 · 正在重试','Disconnected · Retrying'); $('online').className='danger';
-    $('transfer').hidden=true;
+    $('auditProgress').hidden=$('transfer').hidden=true;
     $('updated').textContent=tr('连接中断，当前为上次获取的结果','Disconnected. Showing the last available results.');
     if(document.querySelector('main').hidden) $('login').hidden=false;
   } finally {
@@ -155,6 +156,48 @@ function renderTransfer(p) {
   $('transferWarning').hidden=!d.stalled;
   panel.classList.toggle('stalled',!!d.stalled);
 }
+const auditPhases = {
+  starting:tr('准备声明检查','Preparing declaration checks'),
+  loading:tr('加载 Lean 模块','Loading Lean modules'),
+  indexing:tr('扫描声明','Scanning declarations'),
+  theorems:tr('检查定理的公理依赖','Checking theorem axioms'),
+  writing:tr('写入声明报告','Writing declaration report'),
+  replay:tr('内核复检 · leanchecker','Kernel replay · leanchecker'),
+  strict:tr('严格检查 · 构建警告','Strict build · checking warnings')
+};
+function renderAuditProgress(panel,run,now) {
+  const a=run.audit_progress;
+  panel.hidden=run.state!=='RUNNING' || !['audit','replay','strict'].includes(run.stage)
+    || !a || !Object.hasOwn(auditPhases,a.phase);
+  if(panel.hidden) return;
+  const title=auditPhases[a.phase];
+  const valid=n=>Number.isFinite(n) && n>=0;
+  const count=a.phase==='theorems' && valid(a.current);
+  const known=count && valid(a.total) && a.total>0 && a.current<=a.total;
+  const age=valid(a.updated) && valid(now)?Math.max(0,Math.floor(now-a.updated)):0;
+  const stale=age>=30;
+  const details=[], times=[];
+  if(count) {
+    details.push(a.current+(known?' / '+a.total:'')+tr(' 个定理',' theorems'));
+    if(valid(a.unfinished)) details.push(tr('未完成 ','Unfinished ')+a.unfinished);
+    if(!stale && valid(a.speed) && a.speed>0) {
+      details.push(a.speed.toLocaleString(undefined,{maximumSignificantDigits:3})+tr(' 个/秒',' theorems/s'));
+      if(known && valid(a.eta) && a.eta>0) details.push(tr('预计剩余 ','ETA ')+elapsed(Math.ceil(a.eta)));
+    }
+  }
+  if(valid(a.elapsed)) times.push(tr('已用时 ','Elapsed ')+elapsed(a.elapsed+(stale?0:age)));
+  if(valid(a.updated)) times.push(tr('验证器心跳 ','Worker heartbeat ')+fmt(a.updated));
+  if(valid(a.idle)) times.push(tr('距上次进展 ','Since last progress ')+elapsed(a.idle+age));
+  // The verifier heartbeat is not evidence of theorem or kernel replay progress.
+  panel.classList.toggle('stalled',stale);
+  const percent=known?(Math.floor(10000*a.current/a.total)/100).toFixed(2)+'%':'';
+  const value=known?' max="'+a.total+'" value="'+a.current+'"':'';
+  panel.innerHTML='<div class="transferHead"><strong>'+icon('running')+esc(title)+'</strong><b>'+percent+'</b></div>'+
+    '<progress aria-label="'+esc(title)+'"'+value+'></progress>'+
+    (details.length?'<p>'+esc(details.join(' · '))+'</p>':'')+
+    '<p class="auditTimes">'+esc(times.join(' · '))+'</p>'+
+    (stale?'<p role="status">'+tr('心跳已超时，请检查验证容器。','Heartbeat overdue. Check the verifier container.')+'</p>':'');
+}
 function renderDetail(p,data) {
   const r=p.result, s=p.source;
   $('info').innerHTML='<h2>'+esc(p.repo)+'</h2>'+badge(p);
@@ -165,6 +208,8 @@ function renderDetail(p,data) {
   const note=effective && effective!==policy?tr('（本次'+effective+'）',' (this run: '+effective+')'):'';
   $('meta').insertAdjacentHTML('beforeend','<span>'+tr('内核复检','Kernel replay')+' · '+esc(policy+note)+'</span>');
   renderTransfer(p);
+  renderAuditProgress($('auditProgress'),r,data.now);
+  if(p.state!=='RUNNING') $('auditProgress').hidden=true;
   const behind = r.sha && s.sha && r.sha!==s.sha;
   const pending = Math.max(0, (p.pending || 0) - (p.state==='RUNNING' ? 1 : 0));
   $('queue').hidden=!pending&&!behind;
@@ -174,13 +219,27 @@ function renderDetail(p,data) {
   $('run').disabled=p.paused||p.state==='RUNNING';
   const relevant=p.state==='RUNNING'||(!behind && ['FAIL','PASS'].includes(p.state));
   const flow=stages.filter(([key])=>key!=='done'
-    && !(key==='targets' && p.targets) && !(key==='cache' && p.mathlib_cache==='no'));
+    && !(key==='targets' && p.targets) && !(key==='cache' && p.mathlib_cache==='no')
+    && !(key==='strict' && p.strict==='no' && r.stage!=='strict'));
   const checks=relevant && checkProgress(r.stage);
   if(p.checks || checks) flow.push(['checks',tr('自定义验证','Custom checks')]);
   const at=p.state==='PASS'?flow.length:relevant?flow.findIndex(([k])=>k===(checks?'checks':r.stage)):-1;
   $('stages').innerHTML=flow.map(([key,name],i)=>{
-    const phase=i<at?'complete':i===at?(problem(p)?'failed':'busy'):'';
-    return '<div class="'+phase+'"><span>'+(i<at?icon('check'):phase==='failed'?icon('close'):i+1)+'</span>'+name+'</div>';
+    let phase=i<at?'complete':i===at?(problem(p)?'failed':'busy'):'';
+    if(key==='replay' && r.stage!=='replay') {
+      const replay=relevant?r.replay_status:null;
+      if(replay==='passed') phase='complete';
+      else if(replay==='failed') phase='failed';
+      else if(replay==='disabled' || (!replay && (r.leanchecker||p.leanchecker)==='no')) {
+        phase='skipped'; name=tr('复检关闭','Replay off');
+      } else if(replay==='unavailable') {
+        phase='skipped'; name=tr('复检不可用','No checker');
+      } else if(i<at && replay!=='passed') {
+        phase='skipped'; name=tr('复检未知','Replay unknown');
+      }
+    }
+    const marker=phase==='complete'?icon('check'):phase==='failed'?icon('close'):phase==='skipped'?'–':i+1;
+    return '<div class="'+phase+'"><span>'+marker+'</span>'+name+'</div>';
   }).join('');
   const previous=data.log && !relevant ? tr('上一轮验证日志 · ','Previous run · ')+short(r.sha)+' · '+(names[r.state]||'')+'\n' : '';
   raw=((s.message?'ERROR  '+s.message+'\n\n':'')+previous+data.log).replace(/\x1b(?:\[[0-9;?]*[a-zA-Z]|\(B)/g,'').replace(/\r\n?/g,'\n');
@@ -582,6 +641,7 @@ function renderRun(run) {
   $('runBody').hidden=false;
   historicalLog();
   renderDiagnostics(run);
+  renderAuditProgress($('runAuditProgress'),run,run.now);
   renderAudit(run.audit);
 }
 async function loadRun(id) {
@@ -594,6 +654,7 @@ async function loadRun(id) {
     if(run.state==='RUNNING') detailTimer=setTimeout(()=>loadRun(id),2000);
   } catch(err) {
     if(seq!==detailSeq || !$('runDetail').open) return;
+    $('runAuditProgress').hidden=true;
     $('runError').hidden=false;
     $('runError').textContent=tr('读取验证详情失败 · ','Could not load run details · ')+err.message;
   }
@@ -609,6 +670,7 @@ $('historyList').onclick=e=>{
   if(!button) return;
   $('runTitle').textContent=tr('读取验证记录…','Loading run…');
   $('runMeta').textContent='';
+  $('runAuditProgress').hidden=true;
   $('runBody').hidden=true; $('runError').hidden=true;
   $('diagnosticsTab').textContent=tr('问题定位','Diagnostics');
   $('exportReport').disabled=true; toggle($('historicalErrors'),false);

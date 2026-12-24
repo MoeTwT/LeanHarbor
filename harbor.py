@@ -55,15 +55,24 @@ def stream(proc, timeout, output, terminal=None, transfer=None):
             output(text)
             if not chunk:
                 break
-    proc.wait(timeout=max(0, deadline - time.monotonic()))
+    # A process may close stdout before exiting. Keep the original deadline.
+    while True:
+        remaining = deadline - time.monotonic()
+        try:
+            proc.wait(timeout=max(0, min(1, remaining) if transfer else remaining))
+            break
+        except sp.TimeoutExpired:
+            if not transfer or time.monotonic() >= deadline:
+                raise sp.TimeoutExpired(proc.args, timeout) from None
+            transfer.tick()
 
 
 def run(*command, cwd=None, capture=False, timeout=180, output=None, transfer=None):
     with ExitStack() as stack:
         master = slave = env = None
-        if transfer and transfer.kind == "lean":
-            # Elan suppresses byte counters on pipes. Give only lean --version
-            # a terminal for output. No input, extra network probe or new download.
+        if transfer and transfer.kind in ("lean", "replay"):
+            # Elan hides byte counts on pipes. Line-buffer verbose leanchecker
+            # output too so module names reach the log even if it crashes.
             try:
                 master, slave = os.openpty()
             except OSError:
@@ -291,17 +300,25 @@ class Harbor:
         self.journal.stage(self.run_id, name)
         self.progress(name, state)
 
-    def progress(self, name, state="RUNNING", download=None):
+    def progress(self, name, state="RUNNING", download=None, audit_progress=None):
         record(self.result, state, self.last, request=self.request, stage=name, run_id=self.run_id,
-               started=self.started, attempt=self.attempts, leanchecker=self.checker, download=download)
+               started=self.started, attempt=self.attempts, leanchecker=self.checker, download=download,
+               audit_progress=audit_progress, replay_status=self.replay_status)
 
     def build(self, sha):
         self.checkout(sha)
         deadline = time.monotonic() + self.timeout
 
         def check(*cmd, stage=None):
-            step = stage or ("toolchain" if cmd[0] == "lean" else
-                    {"exe": "cache", "check-build": "targets", "env": "audit", "--wfail": "audit"}.get(cmd[1], "build"))
+            if stage:
+                step = stage
+            elif cmd[0] == "lean":
+                step = "toolchain"
+            elif cmd[:3] == ("lake", "env", "leanchecker"):
+                step = "replay"
+            else:
+                step = {"exe": "cache", "check-build": "targets", "env": "audit",
+                        "--wfail": "strict"}.get(cmd[1], "build")
             self.stage(step)
             self.append("\n$ " + shlex.join(cmd) + "\n")
             if stage:
@@ -313,6 +330,9 @@ class Harbor:
             if step in ("toolchain", "cache"):
                 meter = Transfer(step, lambda data: self.progress(step, download=data))
                 meter.tick()
+            elif step in ("audit", "replay", "strict"):
+                meter = audit.AuditProgress(
+                    step, lambda data: self.progress(step, audit_progress=data), self.append)
             run(*cmd, cwd=self.work, timeout=remaining, output=self.append, transfer=meter)
 
         check("lean", "--version")
@@ -323,16 +343,21 @@ class Harbor:
         # current .olean files available for the declaration report.
         check("lake", "build", *self.targets)
         self.stage("audit")
+        self.append("\n[Audit] Looking for compiled project modules\n")
         self.audit = audit.run_audit(self.work, check, self.checker)
         report = self.audit
+        self.replay_status = report["leanchecker"]
         report["leanchecker_mode"] = self.checker
         if self.checks:
             report["checks"] = [dict(command=shlex.join(argv), state="SKIP") for argv in self.checks]
         self.append(f"Audit: {report['theorem_count']} theorems, {report['unfinished_count']} "
                     f"unfinished, leanchecker={report['leanchecker']}\n")
         if report["errors"]:
+            if self.replay_status == "unavailable" and self.checker == "yes":
+                self.stage("replay")
             raise RuntimeError("; ".join(report["errors"]))
         if self.strict and not report["ok"]:
+            self.stage("audit")
             raise RuntimeError("Unfinished proof or definition (sorryAx)")
         if self.strict:
             check("lake", "--wfail", "build", *self.targets)
@@ -363,6 +388,7 @@ class Harbor:
         self.run_id, self.last, self.attempts = job
         sha = self.last
         self.audit = None
+        self.replay_status = None
         self.started = int(time.time())
         clock = time.monotonic()
         self.logfile.write_text(f"→ {self.repo}  {self.branch}  {sha}\n")

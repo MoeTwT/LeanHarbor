@@ -1,4 +1,4 @@
-# LeanHarbor v0.5.1 HTTP API
+# LeanHarbor v0.5.2 HTTP API
 
 Set a random `API_TOKEN` in the NAS project and recreate the web container. Use a dedicated secret of at least 32 printable ASCII characters. Send it in the `Authorization: Bearer <token>` header over HTTPS. Use JSON for POST requests. Omitting the token leaves machine access disabled. Do not use a GitHub token. The [Codex client](CODEX.md) handles authentication and SHA validation.
 
@@ -49,10 +49,19 @@ Projects expose `has_token` for dashboard-managed credentials and a normalized m
 
 ## Live settings and progress
 
-In `/api/state` each project's `leanchecker` is `inherit`, `auto`, `yes` or `no`. The verifier records the resolved mode in `result.leanchecker` and `audit.leanchecker_mode` when available. Read `audit.leanchecker` for the actual replay outcome. A failed replay process records `audit.leanchecker_exit_code`. Exit codes 139 and -11 indicate a segmentation fault and do not trigger an automatic retry.
+In `/api/state` each project's `leanchecker` is `inherit`, `auto`, `yes` or `no`. The verifier records the resolved mode in `result.leanchecker` and `audit.leanchecker_mode` when available. Read `audit.leanchecker` for the actual replay outcome. A failed replay process records `audit.leanchecker_exit_code`. Exit codes 139 and -11 suggest a segmentation fault and do not trigger an automatic retry.
 
 During toolchain or cache setup, `result.download` may contain the following progress data. It clears when the stage changes. Older records can omit it.
 
 - `kind` is `lean` or `mathlib`. The `phase` is `waiting`, `downloading` or `extracting`.
 - `current` and `total` count bytes for Lean or file attempts for Mathlib. `unit` is `bytes` or `files`. Mathlib reports successful files separately in `success`.
 - `speed` is in units per second and `eta` is in seconds. Unknown measurements are null. Compute a percentage only with a known count and positive total. `stalled` flags a lack of recent progress updates. Use the run state to determine success or failure.
+
+## Live audit telemetry
+
+For a running check, use `projects[].result.audit_progress` from `/api/state` or `audit_progress` from `/api/history/{id}`. The latter only attaches telemetry matching the current run and stage. Both responses include server time in `now`. The final `audit` remains separate. Clients should tolerate absent or null snapshots.
+
+- Stage `audit` includes phases `starting`, `loading`, `indexing`, `theorems` and `writing`. Stages `replay` and `strict` have matching phase names. Use `replay_status` on the result and `audit.leanchecker` on the final report. A checker that never ran can have status `not_run`.
+- In the theorem phase, `current` and `total` count theorems and `unfinished` counts incomplete proofs encountered so far. `speed` is the average in theorems per second and `eta` estimates seconds remaining in that phase. Missing values are null. A heartbeat cannot establish that Lean itself has advanced.
+- `elapsed` and `idle` are seconds since this command started and since its last progress marker. `updated` is the Unix timestamp of the latest snapshot. The verifier publishes on checkpoints and approximately every ten seconds during long-running audit commands.
+- The v0.5.2 MCP client omits configuration markers named `request` from its projects response. Use `result.run_id` for automatic runs. The REST state response remains backward compatible.

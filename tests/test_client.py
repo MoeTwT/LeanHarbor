@@ -224,6 +224,38 @@ class TestClient(unittest.TestCase):
         with self.assertRaisesRegex(ClientError, "ID mismatch"):
             Client().request("run1")
 
+    def test_live_audit_progress_and_project_ids_over_mcp(self):
+        marker, run_id = "af" * 10, "b1" * 16
+        progress = {"phase": "theorems", "current": 100, "total": 301, "eta": 8}
+        self.api.replies["/api/state"]["projects"] = [
+            {"repo": "example/lean", "id": "c5" * 10, "request": marker,
+             "source": {"request": marker, "sha": SHA},
+             "result": {"request": marker, "run_id": run_id, "audit_progress": progress}},
+            {"repo": "example/waiting", "result": None},
+        ]
+        self.api.replies["/api/history/" + run_id] = self.report | {
+            "id": run_id, "state": "RUNNING", "audit": None, "audit_progress": progress,
+        }
+        calls = [("projects", {}), ("report", {"id": run_id}), ("request", {"request": marker})]
+        wire = "".join(json.dumps({
+            "jsonrpc": "2.0", "id": i, "method": "tools/call",
+            "params": {"name": "leanharbor_" + name, "arguments": args},
+        }) + "\n" for i, (name, args) in enumerate(calls))
+        replies = [json.loads(line)["result"] for line in self.cli("mcp", payload=wire).stdout.splitlines()]
+        self.assertEqual([r["isError"] for r in replies], [False, False, True])
+        projects, report, error = (r["content"][0]["text"] for r in replies)
+        self.assertNotIn("request", projects)
+        first, waiting = json.loads(projects)
+        self.assertEqual(first["result"], {"run_id": run_id, "audit_progress": progress})
+        self.assertEqual(first["source"], {"sha": SHA})
+        self.assertIsNone(waiting["result"])
+        self.assertEqual(json.loads(report)["audit_progress"], progress)
+        self.assertEqual(json.loads(report)["request"], "job1")
+        self.assertIn("result.run_id", error)
+        self.assertIn("configuration marker", self.cli("report", first["id"], code=2).stderr)
+        self.assertEqual([item[:2] for item in self.api.calls],
+                         [("GET", "/api/state"), ("GET", "/api/history/" + run_id)])
+
     def test_poll_running_automatic_run_to_completion(self):
         self.report.update(request=None, state="RUNNING")
         with patch("leanharbor_client.time", wraps=time) as clock:
@@ -307,7 +339,7 @@ class TestClient(unittest.TestCase):
         replies = [json.loads(line) for line in self.cli("mcp", payload=wire).stdout.splitlines()]
         self.assertEqual([x["id"] for x in replies], [1, 2, 3, 4, 5])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.5.1")
+        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.5.2")
         self.assertEqual(len(replies[1]["result"]["tools"]), 5)
         self.assertIn("example/lean", replies[2]["result"]["content"][0]["text"])
         self.assertEqual(json.loads(replies[3]["result"]["content"][0]["text"])["state"], "PASS")

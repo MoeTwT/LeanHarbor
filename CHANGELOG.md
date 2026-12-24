@@ -1,5 +1,12 @@
 # LeanHarbor milestones
 
+## 0.5.2
+
+- Log audit milestones immediately and emit a checkpoint every 100 theorems plus the final batch. Display count, speed, estimated remaining time and worker heartbeat on the dashboard and in live history.
+- Separate declaration checks, verbose kernel replay and strict build checks. Preserve failures and never count skipped replay as a pass.
+- Expose live audit snapshots to the API and MCP. Hide configuration markers from MCP project lists and provide actionable guidance for mistaken project IDs.
+- Upgrade after active runs finish. Keep existing volumes and secrets. Replace the local client at the original path and restart the desktop app.
+
 ## 0.5.1
 
 - Choose English or Simplified Chinese from the header. The dashboard saves your choice locally.

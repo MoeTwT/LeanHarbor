@@ -10,7 +10,7 @@ LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 
 
 ## 2. 在本地 Codex 电脑上一键注册
 
-**已注册的桌面用户升级 v0.5.1** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup。运行 ID 轮询修复也支持 v0.5.0 NAS。
+**已注册的桌面用户升级 v0.5.2** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端。
 
 **首次连接桌面端** 只需 Python 3.11 以上版本，无需安装 Codex CLI。将可信版本的脚本放在固定目录中，避免使用会被其他人改写的脚本路径。进入该目录后，按系统选择一条命令。
 
@@ -70,9 +70,12 @@ tool_timeout_sec = 90
 
 ### 查看自动验证或跟踪复验
 
-- **查看已有运行**。从 `leanharbor_projects` 取 `result.run_id` 或从 `leanharbor_history` 取 `runs[].id`，用 `leanharbor_report(id=运行ID)` 读取进度和日志。项目状态中的 `request` 字段用于标记配置版本，不能当作验证请求号。
-- **跟踪指定提交的复验**。保留 `leanharbor_verify` 返回的 `request` 请求号，用 `leanharbor_request(request=请求号, sha=完整提交号, wait=30)` 继续等待。只想查看现有进度时不要调用 verify，它会新建任务。
-- v0.5.1 的 `leanharbor_request` 也接受把运行 ID 填在 `request` 参数中。自动验证没有请求号，返回 `request=null`，可用 `run_id` 继续查询。若两个接口都没有这个 ID，客户端仍报告 404。
+- 从 `leanharbor_projects` 取 `result.run_id` 或从 `leanharbor_history` 取 `runs[].id`，用 `leanharbor_report(id=运行ID)` 读取进度和日志。确认报告中的 `sha` 与要查看的提交一致。
+- 查看正在运行的审计时，读项目的 `result.audit_progress` 或报告的 `audit_progress`。定理计数只反映声明检查进度。即使达到 100%，也要等内核复检和其他已配置的检查结束。心跳表明验证器仍在等待，不能单凭心跳判断 Lean 有进展。
+- 跟踪指定提交的复验时，保留 `leanharbor_verify` 返回的 `request` 请求号，用 `leanharbor_request(request=请求号, sha=完整提交号, wait=30)` 继续等待。只想查看现有进度时不要调用 verify，它会新建任务。
+- `leanharbor_request` 也接受运行 ID。自动验证没有请求号，返回 `request=null`，可用 `run_id` 继续查询。若两个接口都没有这个 ID，客户端仍报告 404。
+
+旧客户端项目列表中的 `request` 仅标记配置版本。v0.5.2 在 MCP 和 CLI 的项目列表中隐藏该字段，保留验证请求和报告中的真实请求号。误传 20 位十六进制的配置标记或项目 ID 时，客户端会直接提示如何取得运行 ID，不会向 NAS 查询或重新提交任务。
 
 | MCP 工具 | 参数 | 用途 |
 | --- | --- | --- |
