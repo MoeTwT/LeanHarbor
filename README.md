@@ -1,6 +1,8 @@
 # LeanHarbor
 
-[简体中文 · 群晖安装指南](README.zh-CN.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
+[Version 0.4.0](CHANGELOG.md)
+
+[简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
 LeanHarbor monitors trusted GitHub repositories and verifies their latest Lean 4 commits on your x86-64 Linux machine or NAS. Manage branches, trigger checks and follow Lake output in a Chinese-language dashboard. No GitHub Actions runner, webhook or public port is required.
 
@@ -27,12 +29,28 @@ Open [the local dashboard](http://127.0.0.1:8787) and sign in. For NAS access se
 
 - Select **添加仓库** to add an owner/repository or GitHub URL and exact branch. Use the sliders button to edit settings or remove monitoring. Multiple branches of a repository can be tracked separately.
 - **立即验证** requests a fresh fetch and rebuild, even at the same SHA. A single worker handles jobs in rotation. Pausing or removing a branch prevents future jobs and leaves running jobs and caches intact.
-- The dashboard polls every two seconds. It shows the build phase, elapsed time and Lake task counts when available. Select **仅错误** for errors, warnings and nearby lines. Copy visible text or download the latest 128 KiB of output. Each new attempt replaces the previous log for that branch.
+- The dashboard polls every two seconds. It shows the build phase, elapsed time and Lake task counts when available. Select **仅错误** for errors, warnings and nearby lines. Copy visible text or download the latest 128 KiB of output. Switch to **验证历史** for persistent per-attempt logs, diagnostics and proof reports.
 - Compare the displayed SHA to GitHub before relying on the result. An older log may remain visible while another commit waits. The service does not write PR statuses back to GitHub.
 
-## Upgrade from single-branch mode
+## History and audit
 
-Preserve your existing project name, volumes, `.env` and secrets. Add the three WEB settings below, update the files and rebuild all three services with `docker compose up -d --build`. On first unlocked start, the existing branch settings seed a registry in the `registry` volume. Manage subsequent branch changes in the dashboard. An empty registry stays empty after restart. Without a password the UI is locked and workers use the saved registry or, if none exists, the original single-branch environment configuration.
+![Commit history and verification outcomes](docs/history.png)
+
+Filter by repository, branch, SHA prefix and outcome. Each attempt records the commit, message, timing, output, source locations and a downloadable JSON report. The journal volume keeps a SQLite database across service restarts. It stores compressed rolling log tails (about 1–2 MiB per run before compression) and audits. Removing a branch keeps its history. There is no automatic expiry. Monitor disk space and stop all services before backing up registry and journal volumes.
+
+On first sync only the tip is queued. A fast-forward enqueues every newly reachable commit, including those between polls. A rewritten branch queues its new tip. Commits already unreachable before polling cannot be recovered. Interrupted automatic jobs are requeued on restart. Explicit requests become terminal and may be submitted again.
+
+After a successful Lake build, Lean inspects compiled project modules with corresponding sources, records direct theorem edges, collects transitive axioms and flags unfinished proofs and definitions. The dashboard displays the graph and permits inspection of custom axioms. Explicit target sets use separate working directories. Nonstandard layouts, stale modules with surviving source files and files outside the build can affect coverage. A failed compilation has no declaration audit.
+
+![Inspect direct theorem dependencies and transitive axioms](docs/audit.png)
+
+## Local Codex and REST
+
+Set a separate random `API_TOKEN` of at least 32 characters, expose the service only on a trusted network and register a monitored proof branch. With Python 3.11+ and the Codex CLI on the client machine, run `python3 leanharbor_client.py setup`. The prompt verifies connectivity before registering a stdio MCP server. See the [LAN setup and verification loop](docs/CODEX.md) and [API reference](docs/API.md).
+
+## Upgrade from an older deployment
+
+Preserve your existing project name, volumes, `.env` and secrets. Add the WEB settings below and optionally API_TOKEN and LEANCHECKER, update the files and rebuild all three services with `docker compose up -d --build`. The upgrade converts legacy shallow mirrors to full branch history and starts recording at the current head without backfilling historical runs. On first unlocked start, the existing branch settings seed a registry in the `registry` volume. Manage subsequent branch changes in the dashboard. An empty registry stays empty after restart. Without a password the UI is locked and workers use the saved registry or, if none exists, the original single-branch environment configuration.
 
 ```sh
 docker compose exec -T verify python3 /opt/harbor.py status
@@ -48,6 +66,8 @@ Use `.env` for service settings and initial branch defaults. Recreate affected s
 | --- | --- | --- |
 | WEB_PASSWORD | empty | Locks the UI unless at least 12 characters are configured |
 | WEB_BIND | 127.0.0.1 | Host interface for the dashboard |
+| API_TOKEN | empty | Separate bearer token for Codex, disabled when shorter than 32 characters |
+| LEANCHECKER | auto | Replay with the toolchain checker if available. yes requires it and no skips replay |
 | WEB_PORT | 8787 | Host TCP port |
 | REPO | optional | GitHub.com owner/repository, without URL or .git |
 | BRANCH | main | Exact branch name |
@@ -57,14 +77,14 @@ Use `.env` for service settings and initial branch defaults. Recreate affected s
 | TARGETS | empty | Space-separated Lake targets. If empty, check for default targets via `lake check-build` |
 | TIMEOUT_SECONDS | 7200 | Combined deadline for Lean and Lake after checkout |
 
-- Idle workers check configuration and mirrors every two seconds. Intermediate pushes may be skipped. Failures retry after five minutes, up to three attempts per SHA. Restarting the verifier queues all active branches again.
+- Idle workers check configuration and mirrors every two seconds. Failed automatic tip builds retry after five minutes, up to three attempts. Explicit API requests run once.
 - The verifier defaults to 2 CPUs, 8 GiB RAM and 2 Lean threads. Sync is capped at 0.5 CPU and 512 MiB. Adjust these in [docker-compose.yml](docker-compose.yml). Check free space before downloading mathlib.
 - Named volumes keep the registry, latest reports, Git, toolchains, dependencies and incremental builds across restarts. Use `docker compose down` to stop and keep volumes. Removing volumes deletes cached data.
 - Only public dependencies are supported. Submodules, Git LFS and monorepo subdirectories need additional setup.
 
 ## What PASS means
 
-By default, `lake --wfail build` succeeded for the selected targets. Ensure the root modules import all proofs you expect to check. A passing build cannot rule out hidden warnings, new axioms or omitted modules. Review critical theorems with `#print axioms`. LeanHarbor is intended for trusted code. Read the [security model](SECURITY.md) before deploying.
+By default the selected Lake targets built successfully, the declaration audit found no unfinished proofs and `lake --wfail build` passed. Check the report for the kernel replay status. Ensure the root modules import all proofs you expect to check. A passing build cannot rule out hidden warnings, new axioms or omitted modules. Review critical theorems with `#print axioms`. LeanHarbor is intended for trusted code. Read the [security model](SECURITY.md) before deploying.
 
 Before retiring an existing workflow, compare targets and any additional tests or lint commands. Try one failing proof and one fix on a trusted test branch. Check branch protection rules for required CI checks. LeanHarbor does not run other workflows or provide PR merge checks.
 

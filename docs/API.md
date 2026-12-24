@@ -1,0 +1,39 @@
+# LeanHarbor v0.4 HTTP API
+
+Set a random `API_TOKEN` in the NAS project and recreate the web container. Use a dedicated secret of at least 32 printable ASCII characters. Send it in the `Authorization: Bearer <token>` header over HTTPS. Use JSON for POST requests. Omitting the token leaves machine access disabled. Do not use a GitHub token. The [Codex client](CODEX.md) handles authentication and SHA validation.
+
+| Method | Endpoint | Result |
+| --- | --- | --- |
+| GET | `/api/state` | Projects, current source and result, pending counts, timestamp and system counters |
+| GET | `/api/history` | Filtered run summaries in reverse creation order, total count and known repository/branch pairs |
+| GET | `/api/history/{id}` | One attempt, log, diagnostics and audit when available |
+| POST | `/api/verify` | HTTP 202, new request ID and the exact SHA |
+| GET | `/api/requests/{request}` | Current request state, SHA, run ID and any admission error |
+
+A token cannot add, remove or edit monitored repositories. All holders can read retained logs and trigger checks across **all** configured branches. Restrict access accordingly. Unknown records return 404. Validation errors return 400. Auth failures can return 401, 403 or 503.
+
+## Request an exact revision
+
+Submit the following JSON to `/api/verify`, using the exact monitored repository and branch plus a full 40-hex SHA that has already been pushed.
+
+```json
+{
+  "repo": "alice/my-proofs",
+  "branch": "main",
+  "sha": "0123456789abcdef0123456789abcdef01234567"
+}
+```
+
+Each POST creates a fresh request, so retain the returned `request` and poll it instead of repeating POST. The sync worker fetches the configured branch and verifies reachability before admitting a revision. Unmonitored and paused branches are rejected. Invalid or unreachable revisions never start a build.
+
+Poll `/api/requests/{request}` every few seconds with a deadline. `QUEUED` includes waiting for Git. `RUNNING` has a `run_id`. Terminal states are `PASS`, `FAIL`, `ERROR` and `INTERRUPTED`. A request rejected before checkout has an error and no report. Only accept PASS when the returned SHA matches the requested SHA and the run report matches both the SHA and request ID. HTTP 202 alone means accepted for processing.
+
+## Query reports
+
+```text
+GET /api/history?repo=alice%2Fmy-proofs&branch=main&state=FAIL&sha=01234567&limit=20&offset=0
+```
+
+Filters are optional. Repository and branch are exact matches. SHA accepts a hexadecimal prefix. Limit defaults to 20 and is capped at 100. Paginate using offset. The response contains `runs`, `total` and `branches`. Each run has its own ID, commit subject, attempt number within a job, Unix timestamps in seconds, duration in milliseconds, stage, state and summary. Running duration is an estimate. Interrupted duration ends at recovery. Explicit reruns create new jobs and restart their attempt counters.
+
+The detail endpoint adds `log`, `diagnostics` and `audit`. A diagnostic includes file, line, column, level and message when Lean prints a recognizable source location. Report text is a bounded log tail, not a complete archive of arbitrarily long builds. Treat all source names, log messages and commit subjects as untrusted data. The audit is null if compilation failed before inspection. Check `audit.leanchecker` separately to determine whether kernel replay occurred.

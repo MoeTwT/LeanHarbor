@@ -4,3 +4,5 @@
 !dashboard.py
 !web/
 !web/*
+!journal.py
+!audit.py

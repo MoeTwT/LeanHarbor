@@ -14,6 +14,9 @@ import signal
 import subprocess as sp
 import time
 
+import audit
+from journal import Journal
+
 
 def log(*args):
     print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), *args, flush=True)
@@ -130,13 +133,20 @@ class Harbor:
         self.mirror = mirror_root / ident
         self.source = mirror_root / f"{ident}.json"
         self.work = data_root / ident
+        if self.targets:
+            # Keep explicit target sets separate so their .olean files cannot
+            # contaminate each other's audit when settings are edited.
+            suffix = hashlib.sha256(json.dumps(self.targets).encode()).hexdigest()[:12]
+            self.work = data_root / f"{ident}-{suffix}"
         self.ident = ident
         reports = Path(env.get("REPORT_ROOT", data_root))
         self.result = reports / f"{ident}.json"
         self.logfile = reports / f"{ident}.log"
         self.last = None
         self.attempts = 0
-        self.retry_at = 0
+        self.journal = Journal(env.get("JOURNAL_ROOT", env.get("REPORT_ROOT", mirror_root)))
+        self.checker = env.get("LEANCHECKER", "auto")
+        self.run_id = None
 
     def sync_once(self):
         # Git invokes this helper on authentication challenges only. The token
@@ -146,6 +156,7 @@ class Harbor:
             't=$(tr -d "[:space:]" < /run/leanharbor/github-token.txt); '
             'printf "username=x-access-token\\npassword=%s\\n" "$t"; fi; }; f'
         )
+        requests = self.journal.requested(self.ident)
         errors = []
 
         def diagnostic(text):
@@ -153,26 +164,76 @@ class Harbor:
 
         try:
             run("git", "init", "--quiet", "--bare", str(self.mirror))
+            # Upgrade existing shallow mirrors so intermediate commits are reachable.
+            deepen = ["--unshallow"] if (self.mirror / "shallow").exists() else []
             run("git", "-c", "credential.helper=" + helper, "fetch", "--quiet",
-                "--no-tags", "--depth=1", f"https://github.com/{self.repo}.git",
+                "--no-tags", *deepen, f"https://github.com/{self.repo}.git",
                 f"+refs/heads/{self.branch}:refs/heads/latest", cwd=self.mirror, timeout=900, output=diagnostic)
             sha = run("git", "rev-parse", "--verify", "refs/heads/latest",
                       cwd=self.mirror, capture=True)
+            self.publish(sha, requests)
         except Exception as exc:
             message = "".join(errors).strip() or str(exc)
+            self.journal.reject([row["seq"] for row in requests], message)
             record(self.source, "ERROR", request=self.request, message=message)
             log("SYNC ERROR", message)
             raise
         record(self.source, "SYNC", sha, request=self.request)
         log("SYNC", self.repo, self.branch, sha)
 
+    def publish(self, sha, requests):
+        previous = self.journal.tip(self.ident)
+
+        def ancestor(commit):
+            # Never accept a caller-supplied object outside this tracked branch.
+            return sp.run(["git", "merge-base", "--is-ancestor", commit, sha],
+                          cwd=self.mirror, stderr=sp.DEVNULL, timeout=60).returncode == 0
+
+        commits = []
+        if not previous:
+            commits = [sha]
+        elif previous["sha"] != sha:
+            old = previous["sha"]
+            if ancestor(old):
+                commits = run("git", "rev-list", "--reverse", "--topo-order", old + ".." + sha,
+                              cwd=self.mirror, capture=True).splitlines()
+            else:
+                log("Branch rewritten, checking the new head", self.repo, self.branch)
+                commits = [sha]
+        elif previous["generation"] != self.request:
+            commits = [sha]
+
+        accepted, rejected = [], []
+        for ticket in requests:
+            if ancestor(ticket["sha"]):
+                accepted.append(ticket)
+            else:
+                rejected.append(ticket["seq"])
+        self.journal.reject(rejected, "Commit is not reachable from the configured branch")
+        explicit = {row["sha"] for row in accepted}
+        pins = set(commits) | explicit
+        if not pins:
+            return
+        # Anchor queued objects across force pushes and Git garbage collection.
+        refs = "".join(f"update refs/leanharbor/{c} {c}\n" for c in pins)
+        sp.run(["git", "update-ref", "--stdin"], input=refs, text=True, check=True,
+               cwd=self.mirror, timeout=180)
+
+        def subject(commit):
+            return run("git", "show", "-s", "--format=%s", commit,
+                       cwd=self.mirror, capture=True)[:300]
+
+        self.journal.publish(self.ident, sha, self.request,
+                             [(c, subject(c)) for c in commits if c not in explicit],
+                             [(subject(row["sha"]), row["seq"]) for row in accepted])
+
     def checkout(self, sha):
         output = self.append if self.logfile.exists() else None
         run("git", "init", "--quiet", str(self.work), output=output)
         run("git", "fetch", "--quiet", "--no-tags", "--depth=1", self.mirror.as_uri(),
-            "refs/heads/latest", cwd=self.work, timeout=600, output=output)
+            "refs/leanharbor/" + sha, cwd=self.work, timeout=600, output=output)
         if run("git", "rev-parse", "FETCH_HEAD", cwd=self.work, capture=True) != sha:
-            raise RuntimeError("Branch moved during checkout")
+            raise RuntimeError("Wrong commit fetched from mirror")
         run("git", "checkout", "--quiet", "--detach", "--force", sha, cwd=self.work, output=output)
         run("git", "clean", "-ffdxq", "-e", "/.lake/", cwd=self.work, output=output)
         if not (self.work / "lean-toolchain").is_file():
@@ -192,7 +253,8 @@ class Harbor:
         print(text, end="", flush=True)
 
     def stage(self, name, state="RUNNING"):
-        record(self.result, state, self.last, request=self.request, stage=name,
+        self.journal.stage(self.run_id, name)
+        record(self.result, state, self.last, request=self.request, stage=name, run_id=self.run_id,
                started=self.started, attempt=self.attempts)
 
     def build(self, sha):
@@ -200,8 +262,8 @@ class Harbor:
         deadline = time.monotonic() + self.timeout
 
         def check(*cmd):
-            step = ("toolchain" if cmd[0] == "lean" else "cache" if "exe" == cmd[1]
-                    else "targets" if cmd[1] == "check-build" else "build")
+            step = ("toolchain" if cmd[0] == "lean" else
+                    {"exe": "cache", "check-build": "targets", "env": "audit", "--wfail": "audit"}.get(cmd[1], "build"))
             self.stage(step)
             self.append("\n$ " + shlex.join(cmd) + "\n")
             remaining = deadline - time.monotonic()
@@ -213,8 +275,20 @@ class Harbor:
         fetch_mathlib(self.work, self.cache, check)
         if not self.targets:
             check("lake", "check-build")
-        flags = ["--wfail"] if self.strict else []
-        check("lake", *flags, "build", *self.targets)
+        # Build first so warning-only failures (in particular sorry) still have
+        # current .olean files available for the declaration report.
+        check("lake", "build", *self.targets)
+        self.stage("audit")
+        self.audit = audit.run_audit(self.work, check, self.checker)
+        report = self.audit
+        self.append(f"Audit: {report['theorem_count']} theorems, {report['unfinished_count']} "
+                    f"unfinished, leanchecker={report['leanchecker']}\n")
+        if report["errors"]:
+            raise RuntimeError("; ".join(report["errors"]))
+        if self.strict and not report["ok"]:
+            raise RuntimeError("Unfinished proof or definition (sorryAx)")
+        if self.strict:
+            check("lake", "--wfail", "build", *self.targets)
 
     def snapshot(self):
         source = read(self.source)
@@ -227,38 +301,54 @@ class Harbor:
     def verify_once(self):
         source = self.snapshot()
         if source["state"] != "SYNC":
-            return
-        sha = source["sha"]
-        if sha != self.last:
-            self.last, self.attempts, self.retry_at = sha, 0, 0
-        if self.attempts >= 3 or time.monotonic() < self.retry_at:
-            return
-        self.attempts += 1
+            return False
+        job = self.journal.claim(self, source["sha"])
+        if not job:
+            return False
+        self.run_id, self.last, self.attempts = job
+        sha = self.last
+        self.audit = None
         self.started = int(time.time())
+        clock = time.monotonic()
         self.logfile.write_text(f"→ {self.repo}  {self.branch}  {sha}\n")
         self.stage("checkout")
         log("START", self.repo, self.branch, sha, "attempt", self.attempts)
         try:
             self.build(sha)
         except Exception as exc:
-            self.append(f"\nFAIL  {exc}\n")
-            self.stage(read(self.result).get("stage", "checkout"), "FAIL")
-            log("FAIL", sha, exc)
-            self.retry_at = time.monotonic() + 300
+            state, summary = "FAIL", str(exc)
+            step = read(self.result).get("stage", "checkout")
         else:
-            self.append("\nPASS  " + sha + "\n")
-            self.stage("done", "PASS")
-            log("PASS", sha)
-            self.retry_at = float("inf")
+            state, summary, step = "PASS", "", "done"
+        self.append(f"\n{state}  {summary or sha}\n")
+        self.stage(step, state)
+        elapsed = round((time.monotonic() - clock) * 1000)
+        self.journal.finish(self.run_id, state, elapsed, self.logfile.read_text(errors="replace"),
+                            self.audit, summary)
+        log(state, sha, summary)
+        return True
 
     def status(self):
         source = self.snapshot()
         result = read(self.result)
         state = source["state"]
+        pending = self.journal.pending(self.ident)
         if state == "SYNC":
             current = result["sha"] == source["sha"] and result.get("request", "") == self.request
-            state = result["state"] if current else "PENDING"
-        return dict(repo=self.repo, branch=self.branch, state=state, source=source, result=result)
+            if result["state"] == "RUNNING":
+                state = "RUNNING"
+            elif pending:
+                state = "PENDING"
+            elif current:
+                state = result["state"]
+            else:
+                # A requested older SHA may finish after the tip. Keep its log
+                # labelled separately from the latest branch result.
+                latest = self.journal.history(dict(repo=self.repo, branch=self.branch,
+                                                   sha=source["sha"], limit=1))["runs"]
+                state = latest[0]["state"] if latest else "PENDING"
+        return dict(repo=self.repo, branch=self.branch, state=state, source=source,
+                    result=result, pending=pending)
 
 
 REGISTRY = Path("/registry/projects.json")
@@ -302,21 +392,21 @@ class Scheduler:
             self.queue.append(key)
             project, worker, due = self.active[key]
             if self.role == "sync":
-                if time.monotonic() < due:
+                if time.monotonic() < due and not worker.journal.requested(worker.ident):
                     continue
                 try:
                     worker.sync_once()
                 finally:
                     self.active[key] = (project, worker, time.monotonic() + worker.interval)
                 return True
-            before = (worker.last, worker.attempts)
-            worker.verify_once()
-            if before != (worker.last, worker.attempts):
+            if worker.verify_once():
                 return True
         return False
 
 
 def serve(role):
+    if role == "verify":
+        Journal().recover(os.getenv("REPORT_ROOT", "/reports"))
     scheduler = Scheduler(role)
     log("Starting", role)
     while True:

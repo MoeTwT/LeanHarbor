@@ -16,6 +16,7 @@ x-source: &source
   BRANCH: "${BRANCH:-main}"
   POLL_SECONDS: "${POLL_SECONDS:-300}"
 
+  JOURNAL_ROOT: /journal
   REPORT_ROOT: /reports
   STRICT: "${STRICT:-yes}"
   MATHLIB_CACHE: "${MATHLIB_CACHE:-auto}"
@@ -30,8 +31,10 @@ services:
       - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8787}:8787"
     environment:
       <<: *source
+      API_TOKEN: "${API_TOKEN:-}"
       WEB_PASSWORD: "${WEB_PASSWORD:-}"
     volumes:
+      - journal:/journal
       - registry:/registry
       - mirror:/mirror:ro
       - reports:/reports:ro
@@ -44,6 +47,7 @@ services:
     environment: *source
     volumes:
       - mirror:/mirror
+      - journal:/journal
       - registry:/registry:ro
       - ./secrets:/run/leanharbor:ro
     mem_limit: 512m
@@ -56,11 +60,13 @@ services:
     depends_on: [sync]
     environment:
       <<: *source
+      LEANCHECKER: "${LEANCHECKER:-auto}"
       LEAN_NUM_THREADS: "2"
     volumes:
       - mirror:/mirror:ro
       - work:/data
       - reports:/reports
+      - journal:/journal
       - registry:/registry:ro
     mem_limit: 8g
     cpus: 2.0
@@ -71,3 +77,4 @@ volumes:
   work:
   registry:
   reports:
+  journal:

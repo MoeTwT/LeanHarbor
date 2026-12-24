@@ -151,3 +151,153 @@ form p,.error:not(:empty){margin-top:16px}
  form,#signin{padding:20px}.row{gap:8px}
  .foot{gap:0;font-size:11px}
 }
+
+/* Workspace navigation and worker telemetry */
+#nav,.tabBar,#metrics,#metrics>span,.shaLine,.timeLine,.shaLine span,.historyLogTools,#pagination,.graphTools,.graphTools label{display:flex;align-items:center}
+#nav{height:100%;margin-right:auto;gap:14px;margin-left:30px}
+#nav button,.tabBar button{height:100%;border-radius:0;padding:0 10px;color:var(--muted);border-bottom:3px solid transparent}
+#nav button[aria-current=page],.tabBar button[aria-pressed=true]{color:var(--brand);border-bottom-color:currentColor}
+.overview{margin-bottom:22px}
+.overview #summary{border:none;margin:0;box-shadow:none}
+#metrics{padding:13px 24px;justify-content:space-between;gap:14px 20px;border-top:1px solid var(--line);flex-wrap:wrap}
+#metrics>span{gap:10px;color:var(--muted);font-size:12px}
+#metrics b{color:var(--ink);font-variant-numeric:tabular-nums;font-weight:550}
+#metrics progress{appearance:none;border:none;width:clamp(40px,5vw,80px);height:6px;border-radius:6px;overflow:hidden;background:#e2eaf0;color:var(--brand)}
+#metrics progress::-webkit-progress-bar{background:#e2eaf0}
+#metrics progress::-webkit-progress-value{background:#41a99c;border-radius:6px}
+#metrics progress::-moz-progress-bar{background:#41a99c;border-radius:6px}
+#queue{padding:7px 12px;font-size:13px;color:#386399;background:#eff6ff;border-radius:6px;margin-top:10px}
+#stages{gap:6px}
+#stages>div{gap:5px}
+.INTERRUPTED{background:#fff4dc;color:#895910}
+
+/* Searchable branch and commit history */
+.historyCard{margin-bottom:36px;overflow:hidden}
+#filters{display:grid;grid-template-columns:1.25fr 1fr .88fr 1.1fr auto;align-items:end;gap:15px;padding:22px}
+#filters label{display:grid;gap:6px;font-size:13px;color:var(--muted);min-width:0}
+#filters input,#filters select{color:var(--ink);height:42px}
+#filters button{height:42px}
+#historyError,#runError{background:#fff3ef;color:var(--danger);padding:14px 22px;font-size:13px}
+.runGrid{display:grid;align-items:center;width:100%;text-align:left;grid-template-columns:105px minmax(0,1.2fr) minmax(0,1.7fr) 153px 98px 75px 17px;gap:14px;justify-items:start;border-top:1px solid var(--line);padding:15px 22px;border-radius:0;font-size:13px;font-weight:400}
+.runHead{font-size:12px;color:var(--muted);background:#f7fafb;padding-block:11px}
+.historyRow:hover{background:#f4fbf9}
+.historyRow:focus-visible{outline-offset:-3px}
+.historyRow code,.shaLine code{font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--muted)}
+.historyRow time,.runTime,.runAttempt{font-size:13px;font-variant-numeric:tabular-nums}
+.historyRow time,.runAttempt,.historyRow>svg{color:var(--muted)}
+.runRepo,.runCommit,.runRepo>*,.runCommit>*{display:block;width:100%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.runRepo small,.runCommit code,.runCommit small{margin-top:4px;font-size:12px}
+.runRepo svg{height:14px;vertical-align:-2px;margin-right:4px}
+.runRepo b,.runCommit>span{font-size:14px}
+.runCommit .cause{color:var(--danger)}
+#pagination{font-size:13px;justify-content:flex-end;gap:16px;padding:14px 22px;border-top:1px solid var(--line);color:var(--muted)}
+#pagination button{font-size:13px}
+#pageTotal{margin-right:auto}
+.noRuns{text-align:center;padding:65px 16px}
+.noRuns>svg{color:#8db9b3;width:45px;height:45px;margin-bottom:12px}
+.noRuns p{margin-top:8px}
+
+/* Historical run detail */
+#runDetail{width:min(940px,95vw);max-height:93vh;overflow:auto}
+.runHeader{padding:22px 24px 0}
+#runTitle{display:flex;align-items:center;flex-wrap:wrap;gap:10px;font-size:20px}
+#runMeta{margin-top:12px;overflow-wrap:anywhere}
+.subject{font-weight:550;margin-bottom:8px}
+.shaLine,.timeLine{gap:7px 16px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+.shaLine span{gap:6px;min-width:0}
+.timeLine{margin-top:6px}
+.tabBar{height:48px;margin-top:12px;gap:20px}
+#runBody{padding:16px 24px 24px;border-top:1px solid var(--line)}
+#historyLogs{height:clamp(225px,42vh,570px);overflow:auto;background:#102333;color:#d3e1e9;border-radius:10px;padding:14px 16px;scrollbar-color:#47627a #102333;color-scheme:dark}
+.historyLogTools{justify-content:flex-end;gap:6px;margin-bottom:10px}
+.issue{padding:14px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.issue:last-child{border:none}
+.issue pre{margin-top:8px;color:var(--muted)}
+.issue b,.issue code{font-size:13px}
+.warning{color:#a75b00}
+.message{padding-block:15px;overflow-wrap:anywhere}
+#auditSection h3{margin:23px 0 5px}
+.auditStats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.auditStats>div{padding:13px 16px;color:var(--muted);font-size:13px;background:var(--bg);border-radius:8px}
+.auditStats b{display:block;font-size:18px;color:var(--ink);margin-top:4px}
+.axioms{padding:14px 0;border-bottom:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}
+.axioms summary{cursor:pointer;color:var(--brand)}
+.axioms b{display:block;margin:10px 0 2px}
+.graphTools{gap:10px;margin:12px 0}
+.graphTools input[type=search]{max-width:30%}
+.graphTools label{white-space:nowrap;font-size:13px;gap:4px}
+.graphTools input[type=checkbox]{width:auto;accent-color:var(--brand)}
+.graphNodes{border-radius:10px;background:#f4f8fa;display:grid;grid-template-columns:minmax(0,1fr) 20px minmax(0,1fr) 20px minmax(0,1fr);gap:12px;align-items:center;padding:20px 15px;margin-bottom:10px;text-align:center}
+.graphNodes>div{display:grid;gap:8px;max-height:30vh;overflow:auto;overflow-wrap:anywhere}
+.graphNodes h4{margin:0;font-size:13px;font-weight:500;color:var(--muted)}
+.graphNodes button,.selectedNode{background:white;border:1px solid #cfdee5;white-space:normal;display:block;font-size:13px}
+.graphNodes button:hover{background:#ecf8f6;border-color:#77b9b1}
+.graphNodes>svg{color:var(--brand)}
+.selectedNode{padding:12px;background:var(--tint);border-color:#80c3bc;color:var(--brand);border-radius:8px}
+#graph p{overflow-wrap:anywhere}
+@media(max-width:1100px){
+ .runGrid{grid-template-columns:92px minmax(0,1fr) minmax(0,1.3fr) 110px 85px 60px 16px;gap:10px;padding-inline:15px}
+ .historyRow time{white-space:normal}
+ #metrics{gap:13px;padding-inline:15px}
+ #stages>div{flex-direction:column;flex:none}
+ #stages{justify-content:space-between}
+ #stages>div:after{display:none}
+ .detailHead{flex-wrap:wrap}
+}
+@media(max-width:880px){
+ #nav{margin-left:5px;gap:4px}
+ #metrics{display:grid;grid-template-columns:1fr 1fr}
+ #metrics>span{justify-content:space-between}
+ #metrics progress{flex:1}
+ #filters{grid-template-columns:1fr 1fr;padding:15px}
+ #resetFilters{grid-column:2;justify-self:end;height:auto!important;padding:0}
+ .runHead{display:none}
+ .historyRow{grid-template-columns:minmax(0,1fr) auto auto;gap:7px 12px}
+ .historyRow .badge{grid-column:2/4;grid-row:1;justify-self:end}
+ .runRepo{grid-column:1/2;grid-row:1}
+ .runCommit{grid-column:1/-1;grid-row:2}
+ .historyRow>svg{display:none}
+ .historyRow time,.historyRow .runTime,.historyRow .runAttempt{font-size:12px}
+}
+@media(max-width:690px){
+ .bar:has(#nav:not([hidden])){height:auto;flex-wrap:wrap;gap:0;padding-top:10px}
+ #nav{order:3;width:100%;height:43px;margin:7px 0 0;gap:15px}
+ #metrics>span{font-size:11px;gap:6px}
+ #metrics progress{display:none}
+ .overview{margin-bottom:14px}
+ #metrics{padding:12px;grid-template-columns:1fr 1.3fr}
+ #metrics b{overflow-wrap:anywhere}
+ #pagination{padding:12px;gap:9px}
+ #pagination button{font-size:12px;padding:7px}
+ #filters{gap:11px}
+ #filters select,#filters input{font-size:13px}
+ .runHeader{padding:15px 12px 0}
+ #runBody{padding:12px}
+ #runDetail .dialogHead{flex-wrap:wrap}
+ #runTitle{font-size:17px}
+ #runDetail .dialogHead .actions{margin:0}
+ .tabBar{gap:5px}
+ .tabBar button{font-size:13px;padding:0 8px}
+ .auditStats{grid-template-columns:1fr 1fr}
+ .graphNodes{display:flex;flex-direction:column}
+ .graphNodes>svg{transform:rotate(90deg)}
+ .graphNodes>div{max-width:100%;min-width:70%}
+ .graphTools{flex-wrap:wrap}
+ .graphTools input[type=search]{max-width:100%}
+}
+@media(max-width:405px){
+ #stages{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+ #stages>div{gap:3px}
+ #metrics{grid-template-columns:1fr 1fr}
+ #metrics>span{flex-wrap:wrap}
+ .queueCount svg{display:none}
+ .actions{gap:3px}
+ .timeLine{gap:3px 11px}
+}
+@media(max-width:350px){
+ #online{display:none}
+ .historyRow{column-gap:6px;padding-inline:10px}
+ #pagination{gap:6px}
+ .tabBar{gap:0}
+ .tabBar button{padding-inline:5px}
+}

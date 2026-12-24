@@ -8,6 +8,10 @@
 <body>
 <header><div class="bar wrap">
  <strong class="brand"><svg viewBox="0 0 38 36" width="35" height="35" fill="currentColor" aria-hidden="true"><path d="M18 1v23H1z"/><path d="M21 9v15h14z" fill="#57baac"/><path d="M1 27h35l-7 7H9z"/></svg>LeanHarbor</strong>
+ <nav id="nav" aria-label="页面" hidden>
+  <button id="dashboardNav" aria-current="page" data-icon="grid">工作台</button>
+  <button id="historyNav" data-icon="history">验证历史</button>
+ </nav>
  <div id="session" hidden><small id="online"><i></i> 实时更新</small><button id="exit" class="plain" data-icon="logout">退出</button></div>
 </div></header>
 <section id="login" hidden>
@@ -18,8 +22,9 @@
  <button class="primary" data-icon="arrow">进入工作台</button></form>
 </section>
 <main class="wrap" hidden>
+ <section id="workspace">
  <div class="heading"><div><h1>验证工作台</h1><p id="updated"></p></div><button class="primary" id="add" data-icon="plus">添加仓库</button></div>
- <div id="summary"></div>
+ <div class="overview card"><div id="summary"></div><div id="metrics"></div></div>
  <div id="empty" class="card" hidden><img src="/harbor.svg" alt=""><h2>连接第一个 Lean 仓库</h2><p>添加可信的 GitHub 分支，自动拉取并验证最新提交。</p><button id="start" class="primary" data-icon="plus">添加仓库</button></div>
  <div class="layout" id="layout">
   <aside class="card">
@@ -29,10 +34,11 @@
   </aside>
   <section class="card" id="detail">
    <div class="detailHead"><div id="info"></div>
-    <div class="actions"><button id="run" class="outline" data-icon="play">立即验证</button>
+    <div class="actions"><button id="branchHistory" class="plain" data-icon="history">查看历史</button><button id="run" class="outline" data-icon="play">立即验证</button>
      <button class="plain" id="edit" title="编辑仓库" aria-label="编辑仓库" data-icon="settings"></button></div>
    </div>
    <div id="meta"></div>
+   <div id="queue" hidden></div>
    <div id="stages"></div>
    <div class="logbar"><h2>验证日志</h2><span id="duration"></span>
     <div class="logtools">
@@ -46,7 +52,65 @@
    <div class="foot"><span id="logsha"></span><button class="plain" id="pause"></button></div>
   </section>
  </div>
+ </section>
+ <section id="history" hidden>
+  <div class="heading">
+   <div><h1>验证历史</h1><p id="historyUpdated"></p></div>
+   <button id="reloadHistory" class="outline" data-icon="refresh">刷新</button>
+  </div>
+  <div class="card historyCard">
+   <div id="filters">
+    <label>仓库<select id="repoFilter"><option value="">全部仓库</option></select></label>
+    <label>分支<select id="branchFilter"><option value="">全部分支</option></select></label>
+    <label>验证结果<select id="statusFilter">
+     <option value="">全部结果</option><option value="PASS">已通过</option>
+     <option value="FAIL">验证失败</option><option value="RUNNING">验证中</option>
+     <option value="INTERRUPTED">已中断</option>
+    </select></label>
+    <label>提交 SHA<input id="shaFilter" type="search" placeholder="输入提交号前缀" maxlength="40" spellcheck="false" autocomplete="off"></label>
+    <button id="resetFilters" class="plain">重置筛选</button>
+   </div>
+   <div role="alert" hidden id="historyError"></div>
+   <div class="runGrid runHead" aria-hidden="true">
+    <span>验证结果</span><span>仓库与分支</span><span>提交</span><span>开始时间</span><span>耗时</span><span>尝试</span>
+   </div>
+   <div id="historyList"></div>
+   <div id="pagination">
+    <span id="pageTotal"></span>
+    <button id="previousPage" class="outline">上一页</button><span id="pageNumber"></span><button id="nextPage" class="outline">下一页</button>
+   </div>
+  </div>
+ </section>
 </main>
+<dialog id="runDetail" aria-labelledby="runTitle">
+ <div class="runHeader">
+  <div class="dialogHead">
+   <h2 id="runTitle">验证详情</h2>
+   <div class="actions">
+    <button id="exportReport" class="outline" data-icon="download">导出报告</button>
+    <button id="closeDetail" class="plain" aria-label="关闭验证详情" data-icon="close"></button>
+   </div>
+  </div>
+  <div id="runMeta"></div>
+  <div class="tabBar">
+   <button id="logTab" aria-pressed="true">验证日志</button>
+   <button id="diagnosticsTab" aria-pressed="false">问题定位</button>
+   <button id="auditTab" aria-pressed="false">证明审计</button>
+  </div>
+ </div>
+ <div id="runError" role="alert" hidden></div>
+ <div id="runBody">
+  <section id="logSection">
+   <div class="historyLogTools">
+    <button id="historicalErrors" aria-pressed="false" class="plain" data-icon="filter">仅错误</button>
+    <button id="saveLog" class="plain" data-icon="download">下载日志</button>
+   </div>
+   <pre id="historyLogs" tabindex="0"></pre>
+  </section>
+  <section id="diagnosticsSection" hidden></section>
+  <section id="auditSection" hidden></section>
+ </div>
+</dialog>
 <dialog id="editor"><form id="settings">
  <div class="dialogHead"><h2 id="formTitle"></h2><button type="button" class="plain close" aria-label="关闭" data-icon="close"></button></div>
  <label>GitHub 仓库<input required name="repo" placeholder="owner/repository 或 GitHub 链接" maxlength="160" autocomplete="off"></label>

@@ -6,16 +6,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import shutil
 import subprocess
 import threading
 import time
 from urllib.parse import urlsplit, parse_qs
 
-from harbor import REGISTRY, from_project, projects
+from harbor import REGISTRY, from_project, projects, read
+from journal import Journal, diagnostics
 
 STATIC = Path(__file__).with_name("web")
 PASSWORD = os.getenv("WEB_PASSWORD", "")
+API_TOKEN = os.getenv("API_TOKEN", "")
 LOCK = threading.Lock()
 SESSIONS = {}
 ATTEMPTS = deque()
@@ -59,6 +63,7 @@ def update(action, data):
         entry = next((p for p in entries if p["id"] == data.get("id")), None)
         if not entry:
             raise ValueError("仓库已移除，请刷新页面")
+        previous_id = entry["id"]
         if action == "remove":
             entries.remove(entry)
         elif action == "edit":
@@ -71,6 +76,8 @@ def update(action, data):
     if len(keys) != len(entries):
         raise ValueError("该仓库的这个分支已在列表中")
     save(entries)
+    if action != "add" and (action in ("remove", "pause") or previous_id != entry["id"]):
+        Journal().cancel_requests(previous_id)
     return {"id": entry["id"]}
 
 
@@ -84,18 +91,64 @@ def tail(path):
         return ""
 
 
+_last_cpu = None
+
+
+def metrics():
+    """Linux host counters and the filesystem backing the reports volume."""
+    global _last_cpu
+    try:
+        counters = list(map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:9]))
+        total, busy = sum(counters), sum(counters) - counters[3] - counters[4]
+        previous = _last_cpu
+        _last_cpu = (total, busy)
+        load = None
+        if previous and total > previous[0]:
+            load = round(100 * (busy - previous[1]) / (total - previous[0]), 1)
+        memory = {line.split(":")[0]: int(line.split()[1]) * 1024
+                  for line in Path("/proc/meminfo").read_text().splitlines()}
+        disk = shutil.disk_usage(os.getenv("REPORT_ROOT", "/"))
+        return dict(cpu_percent=load, memory_total=memory["MemTotal"],
+                    memory_used=memory["MemTotal"] - memory["MemAvailable"],
+                    disk_total=disk.total, disk_used=disk.used, timestamp=int(time.time()))
+    except (OSError, KeyError, IndexError, ValueError):
+        return None
+
+
+def verify_request(data):
+    sha = data.get("sha")
+    if not isinstance(sha, str) or not re.fullmatch("[a-fA-F0-9]{40}", sha):
+        raise ValueError("A full 40-character commit SHA is required")
+    for entry in projects(REGISTRY):
+        if entry["repo"] == data.get("repo") and entry["branch"] == data.get("branch"):
+            if entry.get("paused"):
+                raise ValueError("Branch is paused")
+            return Journal().enqueue(from_project(entry).ident, sha.lower())
+    raise ValueError("Add this trusted repository and branch in the dashboard first")
+
+
+def report(run_id):
+    result = Journal().detail(run_id)
+    if result and result["state"] == "RUNNING":
+        worker = from_project(result)
+        if read(worker.result).get("run_id") == run_id:
+            result["log"] = tail(worker.logfile)
+            result["diagnostics"] = diagnostics(result["log"])
+    return result
+
+
 def dashboard(selected):
     rows = []
     selected_log = ""
     for project in projects(REGISTRY):
         worker = from_project(project)
         result = worker.status()
-        if project["paused"]:
+        if project.get("paused"):
             result["state"] = "PAUSED"
         rows.append(project | result)
         if worker.ident == selected:
             selected_log = tail(worker.logfile)
-    return {"projects": rows, "log": selected_log, "now": int(time.time())}
+    return {"projects": rows, "log": selected_log, "now": int(time.time()), "metrics": metrics()}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -125,6 +178,11 @@ class Handler(BaseHTTPRequestHandler):
     def authenticated(self):
         return SESSIONS.get(self.session(), 0) > time.monotonic()
 
+    def bearer(self):
+        value = self.headers.get("Authorization", "")
+        return len(API_TOKEN) >= 32 and hmac.compare_digest(
+            value.encode(), ("Bearer " + API_TOKEN).encode())
+
     def do_GET(self):
         url = urlsplit(self.path)
         assets = {"/": ("index.html", "text/html"), "/ui.css": ("ui.css", "text/css"),
@@ -132,14 +190,28 @@ class Handler(BaseHTTPRequestHandler):
         if url.path in assets:
             name, mime = assets[url.path]
             return self.respond(200, (STATIC / name).read_bytes(), mime)
-        if url.path != "/api/state":
-            return self.respond(404, {})
-        if len(PASSWORD) < 12:
-            return self.respond(503, {"error": "请在 .env 中设置至少 12 位的 WEB_PASSWORD，然后重新创建 web 容器。"})
-        if not self.authenticated():
-            return self.respond(401, {})
-        selected = parse_qs(url.query).get("id", [""])[0]
-        self.respond(200, dashboard(selected))
+        if not self.bearer():
+            if len(PASSWORD) < 12:
+                return self.respond(503, {"error": "请在 .env 中设置至少 12 位的 WEB_PASSWORD，然后重新创建 web 容器。"})
+            if not self.authenticated():
+                return self.respond(401, {"error": "Authentication required"})
+        params = {key: values[0] for key, values in parse_qs(url.query).items()}
+        try:
+            if url.path == "/api/state":
+                result = dashboard(params.get("id", ""))
+            elif url.path == "/api/history":
+                result = Journal().history(params)
+            elif url.path.startswith("/api/history/"):
+                result = report(url.path.removeprefix("/api/history/"))
+            elif url.path.startswith("/api/requests/"):
+                result = Journal().ticket(url.path.removeprefix("/api/requests/"))
+            else:
+                result = None
+            if result is None:
+                return self.respond(404, {"error": "Record not found"})
+            self.respond(200, result)
+        except ValueError as exc:
+            self.respond(400, {"error": str(exc)})
 
     def login(self, data):
         now = time.monotonic()
@@ -160,8 +232,10 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(200, {}, cookie="lh_session=" + token)
 
     def do_POST(self):
-        if self.headers.get("X-LeanHarbor") != "1" or self.headers.get_content_type() != "application/json":
-            return self.respond(403, {})
+        api = self.bearer() and self.path == "/api/verify"
+        if self.headers.get_content_type() != "application/json" or (
+                not api and self.headers.get("X-LeanHarbor") != "1"):
+            return self.respond(403, {"error": "Use a valid API token for verification"})
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 8192:
@@ -172,8 +246,10 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 if self.path == "/api/login":
                     return self.login(data)
-                if not self.authenticated():
-                    return self.respond(401, {})
+                if not api and not self.authenticated():
+                    return self.respond(401, {"error": "Authentication required"})
+                if self.path == "/api/verify":
+                    return self.respond(202, verify_request(data))
                 if self.path == "/api/logout":
                     SESSIONS.pop(self.session(), None)
                     return self.respond(200, {}, cookie="lh_session=; Max-Age=0")
@@ -192,6 +268,6 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     if len(PASSWORD) < 12:
         print("Dashboard locked. Set WEB_PASSWORD to at least 12 characters.", flush=True)
-    elif not REGISTRY.exists():
+    if (len(PASSWORD) >= 12 or len(API_TOKEN) >= 32) and not REGISTRY.exists():
         save([normalize(p) for p in projects()])
     ThreadingHTTPServer(("0.0.0.0", 8787), Handler).serve_forever()

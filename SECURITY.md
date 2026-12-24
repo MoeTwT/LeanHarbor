@@ -4,11 +4,11 @@ Only monitor a branch whose authors and dependencies you trust. Lake configurati
 
 ## Credentials
 
-Public repositories require no token. For private GitHub repositories, create an expiring [fine-grained token](https://github.com/settings/personal-access-tokens/new) scoped to just the target repository with **Contents: Read-only** and the default metadata access. Store the raw token on one line in `secrets/github-token.txt`. Never put it in a URL, Compose file, environment variable or issue.
+Public repositories require no token. For private GitHub repositories, create an expiring [fine-grained token](https://github.com/settings/personal-access-tokens/new) scoped to just the monitored repositories with **Contents: Read-only** and the default metadata access. Store the raw token on one line in `secrets/github-token.txt`. Never put it in a URL, Compose file, environment variable or issue.
 
 Restrict folder access to the administrator and the container's read-only access. The default sync process runs as UID 10001. On a standard Linux Docker host without user namespace remapping, one way to grant access is to set the directory and file group to GID 10001 and modes to 0750 and 0640 respectively. Check NAS ACLs separately. For a public repository, the secrets directory can be empty.
 
-The sync container mounts only the designated secrets directory and the writable mirror. The verifier mounts the mirror read-only and a separate work volume. It never receives the repository token. Both run without root privileges or a Docker socket. Do not share a Compose project or its volumes between different trust domains. Protect logs, backups and cached source code as carefully as your repository.
+Only the sync container mounts the designated secrets directory. It writes the Git mirror. The verifier mounts the mirror read-only and a separate work volume. It never receives the repository token. Both run without root privileges or a Docker socket. Do not share a Compose project or its volumes between different trust domains. Protect logs, backups and cached source code as carefully as your repository.
 
 Revoke exposed tokens immediately and replace the local file. Check the next sync. Report vulnerabilities privately through GitHub private vulnerability reporting if enabled. Never attach secrets, private source or unredacted logs to a public issue.
 
@@ -28,3 +28,19 @@ volume across projects and can see the source of every monitored branch.
 All monitored private repositories share the same read-only token. Use
 separate deployments for projects that must be isolated from one another.
 Removing monitoring retains local data. Restrict access to volumes and backups.
+
+## API and persistent data
+
+Use a separate random API_TOKEN for the Codex client, never the administrator
+password or GitHub token. A bearer can inspect all monitored projects, source
+diagnostics, logs, retained reports, and queue checks of commits reachable
+from a monitored branch. It cannot change monitoring configuration. The token
+is disabled by default. Rotate it by updating the web service and client.
+Use HTTPS or a trusted private tunnel. Historical revisions, including merged
+commits, must also be trusted. A force push does not revoke existing jobs.
+
+The services share a writable SQLite journal. The single worker executes code
+with access to that journal. These reports are for trusted development and
+can be modified by build code. Keep the database on a local filesystem with
+working SQLite locks. Back it up while services are stopped. Deleting a project
+from the dashboard does not erase its stored diagnostics or repository copies.

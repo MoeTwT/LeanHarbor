@@ -28,6 +28,8 @@ class TestDashboard(unittest.TestCase):
     def request(self, action, data=None, code=200, csrf=True):
         conn = http.client.HTTPConnection(*self.server.server_address, timeout=3)
         headers = {"Cookie": self.cookie, "Content-Type": "application/json"}
+        if getattr(self, "token", None):
+            headers["Authorization"] = "Bearer " + self.token
         if csrf:
             headers["X-LeanHarbor"] = "1"
         conn.request("GET" if data is None else "POST", "/api/" + action,
@@ -92,9 +94,32 @@ class TestDashboard(unittest.TestCase):
         log.symlink_to(self.path)
         self.assertEqual(self.request("state?id=" + first)["log"], "")
 
+    def test_token_is_scoped_to_history_and_exact_verification(self):
+        token = "temporary-test-token-" * 2
+        self.enterContext(patch.object(dashboard, "API_TOKEN", token))
+        self.login()
+        project = self.request("add", {"repo": "Test/One"})
+        self.request("logout", {})
+        self.request("history", code=401)
+        self.token = token
+        self.request("add", {"repo": "Test/Other"}, code=401)
+        self.assertEqual(self.request("history")["total"], 0)
+        self.request("history?sha=invalid", code=400)
+        self.request("history/unknown", code=404)
+        data = {"repo": "Test/One", "branch": "main", "sha": "b" * 40}
+        self.request("verify", data | {"branch": "other"}, code=400)
+        self.request("verify", data | {"sha": "bad"}, code=400)
+        ticket = self.request("verify", data, code=202, csrf=False)
+        lookup = "requests/" + ticket["request"]
+        self.assertEqual(self.request(lookup)["state"], "QUEUED")
+        self.login()
+        self.request("pause", project)
+        self.assertEqual(self.request(lookup)["state"], "ERROR")
+
     def test_queue(self):
         queue = Scheduler("sync")
         first, second = (Mock(interval=300), Mock(interval=300))
+        first.journal.requested.return_value = second.journal.requested.return_value = []
         a = {"repo": "Test/One", "branch": "main"}
         b = {"repo": "Test/Two", "branch": "main"}
         with patch("harbor.from_project", side_effect=[first, second]):

@@ -68,8 +68,8 @@ class TestHarbor(unittest.TestCase):
         (self.h.work / ".lake").mkdir()
         (self.h.work / ".lake" / "cached").touch()
         latest = self.push("by rfl")
-        with self.assertRaisesRegex(RuntimeError, "Branch moved"):
-            self.h.checkout(sha)
+        self.h.checkout(sha)
+        self.assertEqual(run("git", "rev-parse", "HEAD", cwd=self.h.work, capture=True), sha)
         self.h.checkout(latest)
         self.assertFalse((self.h.work / "old.lean").exists())
         self.assertTrue((self.h.work / ".lake" / "cached").exists())
@@ -98,7 +98,8 @@ class TestHarbor(unittest.TestCase):
         self.h.verify_once()
         self.assertEqual(self.h.build.call_count, 1)
         for _ in range(3):
-            self.h.retry_at = 0
+            with self.h.journal.db(True) as db:
+                db.execute("UPDATE jobs SET due=0")
             self.h.verify_once()
         self.assertEqual(self.h.build.call_count, 3)
         self.assertEqual(self.h.status()["state"], "FAIL")
@@ -122,6 +123,61 @@ class TestHarbor(unittest.TestCase):
         self.assertEqual(check.call_count, 1)
         fetch_mathlib(self.remote, "auto", check)
         self.assertEqual(check.call_count, 2)
+
+    def test_multiple_pushes_and_recovery(self):
+        self.h.build = Mock()
+        initial = self.push()
+        self.h.verify_once()
+        revisions = []
+        for subject in ("first", "second", "third"):
+            self.git("commit", "--allow-empty", "-qm", subject)
+            revisions.append(self.git("rev-parse", "HEAD"))
+        self.h.sync_once()
+        self.h.sync_once()
+        self.assertEqual(self.h.status()["pending"], 3)
+        # A new worker gets the same queue after a restart.
+        fresh = Harbor(self.env, self.root, self.root / "data")
+        fresh.build = fresh.checkout
+        for expected in revisions:
+            self.assertTrue(fresh.verify_once())
+            self.assertEqual(run("git", "rev-parse", "HEAD", cwd=fresh.work, capture=True), expected)
+        self.assertFalse(fresh.verify_once())
+        db = fresh.journal
+        history = db.history({"repo": self.env["REPO"], "branch": "main"})
+        self.assertEqual(history["total"], 4)
+        self.assertEqual([r["sha"] for r in history["runs"]], revisions[::-1] + [initial])
+        self.assertEqual(db.history({"branch": "unrelated"})["total"], 0)
+        self.assertEqual(db.history({"sha": initial[:10]})["total"], 1)
+        self.assertEqual(db.history({"state": "PASS", "offset": 1, "limit": 1})["runs"][0]["subject"], "second")
+        for row in history["runs"]:
+            detail = db.detail(row["id"])
+            self.assertIn(row["sha"], detail["log"])
+            self.assertGreaterEqual(detail["duration_ms"], 0)
+
+    def test_reject_commit_outside_branch(self):
+        sha = self.push()
+        self.git("checkout", "-qb", "untracked")
+        self.git("commit", "-qm", "not on main", "--allow-empty")
+        ticket = self.h.journal.enqueue(self.h.ident, self.git("rev-parse", "HEAD"))
+        self.h.sync_once()
+        self.assertEqual(self.h.journal.ticket(ticket["request"])["state"], "ERROR")
+        self.h.build = Mock()
+        self.h.verify_once()
+        self.h.build.assert_called_once_with(sha)
+
+    def test_interrupted_and_retried(self):
+        sha = self.push()
+        db = self.h.journal
+        interrupted, _, _ = db.claim(self.h, sha)
+        self.h.result.write_text(json.dumps({"run_id": interrupted}))
+        self.h.logfile.write_text("error: Mini.lean:5:3: interrupted test")
+        db.recover(self.h.result.parent)
+        self.assertEqual(db.detail(interrupted)["diagnostics"][0]["line"], 5)
+        self.assertEqual(db.detail(interrupted)["state"], "INTERRUPTED")
+        self.h.build = Mock()
+        self.h.verify_once()
+        self.assertEqual(db.history({})["runs"][0]["attempt"], 2)
+        self.assertEqual(db.history({"state": "INTERRUPTED"})["total"], 1)
 
     def test_timeout(self):
         with self.assertRaises(subprocess.TimeoutExpired):
