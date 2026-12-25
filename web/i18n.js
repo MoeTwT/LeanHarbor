@@ -24,6 +24,18 @@ languageButton.onclick = () => {
 };
 
 const labels = {
+  '关于':'About', '关于 LeanHarbor':'About LeanHarbor',
+  '版本与依赖':'Versions and dependencies', '仓库版本与依赖':'Repository versions and dependencies',
+  '自托管的 Lean 4 验证服务。自动跟踪 GitHub 分支，构建项目并审计证明。':'Self-hosted Lean 4 verification. Track GitHub branches, build projects and audit proofs automatically.',
+  '运行镜像':'Running image', '检查更新':'Check for updates',
+  '在工作台添加仓库后，可在这里查看依赖版本。':'Add a repository on the dashboard to see its dependencies here.',
+  'Lean 与 Mathlib 版本策略':'Lean and Mathlib version policy',
+  '仅验证仓库锁定版本':'Verify pinned versions only',
+  '自动试跑最新稳定版':'Automatically test the latest stable release',
+  '自动试跑最新版（含 RC）':'Automatically test the latest release (including RCs)',
+  '新版本在独立环境中试跑，不修改源仓库或常规验证结果。仅更改此策略不会重跑锁定版本。':'New versions run in isolation and leave the source repository and regular results unchanged. Changing only this policy will not rerun pinned versions.',
+  '试跑日志':'Trial log',
+  '依赖清单':'Dependencies',
   '资源与超时':'Resources and timeouts',
   '仅改这些设置不会触发重跑，从本分支下次验证起生效。留空沿用默认设置。容器的 CPU 和内存上限请在 Compose 中修改。':'Changing only these settings will not trigger a rerun. They take effect on the next run of this branch. Leave blank for defaults. Set container CPU and memory limits in Compose.',
   '构建线程数':'Build threads', '复检线程数':'Replay threads', '沿用构建线程数':'Same as build',

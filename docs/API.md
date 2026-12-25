@@ -1,4 +1,4 @@
-# LeanHarbor v0.5.3 HTTP API
+# LeanHarbor v0.5.4 HTTP API
 
 Set a random `API_TOKEN` in the NAS project and recreate the web container. Use a dedicated secret of at least 32 printable ASCII characters. Send it in the `Authorization: Bearer <token>` header over HTTPS. Use JSON for POST requests. Omitting the token leaves machine access disabled. Do not use a GitHub token. The [Codex client](CODEX.md) handles authentication and SHA validation.
 
@@ -11,6 +11,14 @@ Set a random `API_TOKEN` in the NAS project and recreate the web container. Use 
 | GET | `/api/requests/{request}` | Current request state, SHA, run ID and any admission error |
 
 A token cannot add, remove or edit monitored repositories. All holders can read retained logs and trigger checks across **all** configured branches. Restrict access accordingly. Unknown records return 404. Validation errors return 400. Auth failures can return 401, 403 or 503.
+
+## Versions and update checks
+
+`GET /api/state` includes `about` with the bundled `version`, latest GitHub release `latest`, `update_available`, Unix time `checked_at`, `stale` and `checking`. Only use a fresh result when assessing updates. A signed-in dashboard session can post `{}` to `/api/check-updates` with the usual CSRF header. It returns 202 and sync handles the check asynchronously. Repeated lookups within 60 seconds use cached data. API tokens cannot invoke this action.
+
+Each project has `version_policy` (`pinned`, `stable`, `preview`), a branch `versions` comparison and an optional `upgrade` trial. The comparison includes `sha`, `lean`, `mathlib`, `dependencies`, `latest_lean`, `latest_mathlib`, compatible `target`, `status`, `warning`, `checked_at` and `stale`. Dependency entries contain `name`, a recognized release tag `version` and the locked Git revision `rev` where available. The trial is independent of normal verification. Select a project with `?id=PROJECT_ID` to include its trial log tail and diagnostics.
+
+Compare the branch SHA with `result.dependencies_info.sha` for the checkout. `GET /api/history/{id}` returns the run's own `dependencies_info` snapshot. Missing snapshots, including pre-upgrade history, are null.
 
 ## Choose an identifier
 

@@ -408,3 +408,77 @@ form p,.error:not(:empty){margin-top:16px}
  #stages:has(>div:nth-child(9)){grid-template-columns:repeat(3,1fr)}
  #stages:has(>div:nth-child(8))>div:not(:last-child):after{display:none}
 }
+
+/* About, dependency snapshots and isolated upgrade reports. */
+#versionHint{font-size:12px;margin-top:6px}
+#versionLink,#versionLink>span,.versionLine{display:flex;align-items:center;flex-wrap:wrap;gap:7px 12px}
+#versionLink{padding:6px 9px;margin-top:10px;color:var(--brand);background:var(--tint);font-size:13px;white-space:normal}
+#versionLink:hover{background:#d6efe8}
+#versionLink>span{gap:7px}
+#versionLink #trialStatus:empty{display:none}
+#trialStatus{font-weight:400;color:var(--muted)}
+#about{max-width:1140px;margin:0 auto 36px;overflow-wrap:anywhere}
+.aboutGrid{display:grid;grid-template-columns:minmax(300px,1fr) minmax(0,2fr);gap:22px;align-items:start}
+.aboutApp{overflow:hidden}
+.aboutApp img{display:block;width:100%;height:auto}
+.appIntro,.appUpdate,.appLinks,.repoHeading,#trial,#noVersions{padding:20px 24px}
+.appIntro h2{font-size:21px;letter-spacing:-.5px}
+.appIntro p,.appUpdate p{margin-top:6px}
+#appVersion{color:var(--brand);background:var(--tint);border-radius:6px;padding:2px 8px;font-size:13px}
+.appUpdate,.appLinks,#trial,.dependencies{border-top:1px solid var(--line)}
+.appUpdate h3{margin:0 0 5px;font-size:14px}
+#imageTag{font-size:13px}
+.appUpdate .versionLine{margin-top:14px;font-size:13px}
+#updateState:not(.warning){color:var(--brand)}
+#checkUpdates{width:100%;margin-top:14px;color:var(--brand)}
+.appLinks{display:grid;gap:10px}
+.appLinks a{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;text-decoration:none;color:var(--muted);font-size:13px}
+.appLinks a:hover{text-decoration:underline}
+.appLinks b{color:var(--brand);display:inline-flex;align-items:center;gap:4px;flex-direction:row-reverse}
+.appLinks svg,.replayAdvisory svg{width:14px;height:14px;vertical-align:middle}
+.repoHeading label{display:block;margin-top:12px;color:var(--muted);font-size:13px}
+#versions,.dependencies{font-size:13px;overflow-wrap:anywhere}
+.versionLine{justify-content:space-between}
+.versionHead{padding:0 24px 10px;font-size:14px}
+#versionStatus:not(.warning){color:var(--brand)}
+#comparison{padding:0 24px 20px}
+#comparison .versionLine b{font-weight:400;color:var(--muted)}
+#versions table,#runDependencies table{width:100%;table-layout:fixed;border-spacing:0;margin-top:10px;text-align:left;border:1px solid var(--line);border-radius:7px;background:white}
+:is(#versions,#runDependencies) :is(th,td){padding:6px 12px}
+:is(#versions,#runDependencies) thead{color:var(--muted);font-size:12px;background:#f7fafb}
+:is(#versions,#runDependencies) tbody :is(td,th){border-top:1px solid var(--line)}
+:is(#versions,#runDependencies) td{font-family:ui-monospace,monospace}
+.dependencies{padding:0 24px}
+.dependencies summary{padding:13px 0;cursor:pointer;color:var(--brand);font-weight:600}
+.dependencies>div{max-height:300px;overflow:auto}
+.dependencies[open]{padding-bottom:16px}
+.dependencies table+.versionLine{margin-top:15px}
+#runDependencies{margin-top:12px;padding-inline:0}
+.replayAdvisory{padding:8px 11px;margin-top:10px;background:#fff1dd;border-radius:6px;color:#834100}
+.replayAdvisory a{color:inherit;font-weight:600;white-space:nowrap}
+#trialInfo{max-height:200px;overflow:auto}
+#trialInfo p{margin-top:4px}
+#trialLog{padding:10px 14px;margin-top:10px;border-radius:7px;max-height:180px;overflow:auto;color:#d3e1e9;background:#102333;color-scheme:dark}
+@media(max-width:880px){
+ .aboutGrid{display:flex;flex-direction:column;align-items:stretch;gap:14px}
+ .aboutApp{display:grid;grid-template-columns:1fr 1fr}
+ .aboutApp img{display:none}
+ .appUpdate{grid-column:2;grid-row:1/3;border-left:1px solid var(--line);border-top:0}
+ .appLinks{grid-column:1}
+}
+@media(max-width:760px){
+ .bar:has(#nav:not([hidden])){height:auto;flex-wrap:wrap;gap:0;padding-top:10px}
+ #nav{order:3;width:100%;height:43px;margin:7px 0 0;gap:4px}
+}
+@media(max-width:600px){
+ .aboutApp{display:block}
+ .appUpdate{border-left:0;border-top:1px solid var(--line)}
+ .appIntro,.appUpdate,.appLinks,.repoHeading,#trial,#noVersions{padding:16px}
+ #versions,.dependencies{font-size:12px}
+ .versionHead,.dependencies,#comparison{padding-inline:16px}
+ :is(#versions,#runDependencies) :is(th,td){padding:5px}
+}
+@media(max-width:395px){
+ #nav button{padding-inline:6px;font-size:13px}
+ #nav{justify-content:space-between}
+}

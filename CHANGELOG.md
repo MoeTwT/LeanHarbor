@@ -1,5 +1,12 @@
 # LeanHarbor milestones
 
+## 0.5.4
+
+- Open About to check LeanHarbor releases, compare Lean and Mathlib versions, inspect locked dependencies and visit the GitHub and Docker Hub projects.
+- Distinguish the branch tip from the verification checkout and retain per-run snapshots. Add read-only `leanharbor_about` and `leanharbor_versions` MCP tools.
+- Optionally try a compatible stable or RC pair in a disposable checkout without writing to GitHub or changing the normal verification result. Flag the Lean 4.36.0 multi-module replay issue without suppressing crashes.
+- Wait for active jobs to finish before recreating all three services. Keep existing volumes. Replace the local MCP script in place and restart the desktop app.
+
 ## 0.5.3
 
 - Adjust Lean build threads, replay threads, shared and replay deadlines and the silent-module warning for each branch from the dashboard. Only future runs use the new settings.

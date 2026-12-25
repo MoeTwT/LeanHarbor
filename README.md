@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 0.5.3](CHANGELOG.md)
+[Version 0.5.4](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -9,6 +9,19 @@ LeanHarbor monitors trusted GitHub repositories and verifies their latest Lean 4
 The dashboard follows your browser language. Use the language button in the header to save your choice. During setup it shows the Lean toolchain download size and Mathlib cache file counts when available. If the total is unknown, the progress bar stays indeterminate.
 
 ![Example of toolchain download progress](docs/download-en.png)
+
+## Versions and updates
+
+Open **About** to see the running LeanHarbor release, links to [GitHub](https://github.com/MoeTwT/LeanHarbor) and [Docker Hub](https://hub.docker.com/r/lolipix/leanharbor), and the Lean and Mathlib pins for any monitored branch. Expand the dependency list to see up to 100 entries from `lake-manifest.json`. Dependencies without a recognized release tag show the locked Git revision when available. Compare the branch SHA with the checkout SHA before drawing conclusions about an active run. New runs save their own snapshot in history.
+
+![Example of the About page and a trial with sample data](docs/versions-en.png)
+
+**Check for updates** refreshes public release metadata. Sync checks daily and retries after an hour on failure. Checks use public GitHub endpoints without repository credentials. The running version comes from the application in the web image. The latest app release comes from GitHub Releases. Keep web, sync and verify on the same image version. Checking never replaces containers.
+
+- **Pinned** is the default. Normal verification always uses the committed project files.
+- In **Edit repository**, optionally enable **Stable trials** or **Trials including RCs**. LeanHarbor checks the Mathlib release's own toolchain before selecting a pair. A trial needs a supported direct Git dependency on official Mathlib with a literal version tag. A stale lookup or a downgrade never starts a trial.
+- The verifier takes ready commit jobs first. A trial runs `lake update mathlib`, builds and checks a disposable checkout. It can consume substantial space and delay incoming jobs. The same verifier and toolchain cache are shared, so only enable trials for trusted code. The latest trial has its own log and result. To retry, use **Verify now**. To adopt the change, commit the updated pins and manifest yourself.
+- Update the local [MCP client](docs/CODEX.md) for `leanharbor_about` and `leanharbor_versions`.
 
 ## Following a proof audit
 

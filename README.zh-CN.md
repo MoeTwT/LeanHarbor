@@ -2,9 +2,22 @@
 
 [本地 Codex 接入](docs/CODEX.md) · [English](README.md) · [安全说明](SECURITY.md) · [Apache-2.0](LICENSE)
 
-在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v0.5.3 通过中英文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
+在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v0.5.4 通过中英文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
 
 ![两个示例仓库的验证结果及证明错误](docs/dashboard.png)
+
+## 查看版本与检查更新
+
+在顶部点 **关于**，或在工作台点 **版本与依赖**。左侧显示 Web 镜像内置的 LeanHarbor 版本、最近检查时间、[GitHub 项目](https://github.com/MoeTwT/LeanHarbor) 和 [Docker Hub](https://hub.docker.com/r/lolipix/leanharbor)。右侧选择仓库和分支，对比 Lean 和 Mathlib 版本。展开依赖清单可查看 `lake-manifest.json` 中最多 100 个包。没有可识别标签的包尽量显示锁定的 Git 提交号。分支已前进时，按 SHA 区分最新代码与本次验证。升级后的验证历史也会保留依赖快照。
+
+![关于页面与试跑示例，使用演示数据](docs/versions-zh.png)
+
+**检查更新** 只查询公开发布信息，不替换镜像。sync 每天检查一次，失败后约一小时重试。应用更新依据 GitHub Releases，查询不使用私有仓库令牌。更新容器时请等验证结束，保留项目名和数据卷，用相同版本重建 web、sync 和 verify。
+
+- 默认 **仅锁定版本**。常规验证始终按提交中的项目配置执行。
+- 在 **编辑仓库** 中可按分支开启 **自动试跑稳定版**，或选择包含 RC 的预览版本。系统会核对 Mathlib 发布版要求的 Lean 工具链。只对支持的官方 Mathlib Git 依赖和明确版本标签试跑。查询过期、无法匹配或需要降级时不会启动。
+- 验证器优先处理已就绪的常规任务。试跑在临时目录执行 `lake update mathlib` 和验证，单独保留最近一次结果和日志。它会占用磁盘并可能让后续提交排队，与常规任务共享验证容器和工具链缓存，仅适用于可信项目。点击 **立即验证** 可重跑常规任务并重新安排符合条件的试跑。试跑不会推送代码，采用新版本时仍需在源仓库提交配置和锁文件。
+- 更新[本地 MCP 客户端](docs/CODEX.md)后，可调用 `leanharbor_about` 和 `leanharbor_versions` 查看版本。
 
 ## 安装前
 

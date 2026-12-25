@@ -1,6 +1,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const icons = {
+  external:'M5 19 19 5M6 5h13v13',
+  about:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5m0-9v.5',
   grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   history:'M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v5l4 2',
   refresh:'M4 4v5h5M4 9a8.5 8.5 0 0 1 15-2M20 20v-5h-5M20 15a8.5 8.5 0 0 1-15 2',
@@ -77,6 +79,7 @@ async function refresh() {
     if(rows.length && !current()) { select(rows[0].id); return; }
     $('updated').textContent=tr('每 2 秒刷新 · 更新于 ','Refreshes every 2 seconds · Updated ')+fmt(data.now);
     $('empty').hidden=!!rows.length; $('layout').hidden=!rows.length;
+    renderAbout(data.about);
     renderSummary(); renderMetrics(data.metrics, data.now); renderList();
     if(current()) renderDetail(current(),data);
     else $('auditProgress').hidden=$('transfer').hidden=true;
@@ -91,6 +94,7 @@ async function refresh() {
   }
 }
 function select(id) {
+  if(id!==selected) $('dependencies').open=false;
   selected=id; rendered=null; raw=''; $('logs').textContent=tr('读取日志…','Loading logs…');
   toggle($('errors'),false); toggle($('follow'),true);
   if(current()) {
@@ -234,6 +238,119 @@ function renderAuditProgress(panel,run,now) {
     (a.phase==='replay'?replayPanel(a.replay,true)+runLimits(run.limits):'')+
     (stale?'<p role="status">'+tr('心跳已超时，请检查验证容器。','Heartbeat overdue. Check the verifier container.')+'</p>':'');
 }
+let requestingUpdate=false;
+function renderAbout(about={}) {
+  const selector=$('aboutProject');
+  const options=rows.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.repo+' · '+p.branch)+'</option>').join('');
+  if(selector.innerHTML!==options) selector.innerHTML=options;
+  selector.value=selected;
+  selector.disabled=!rows.length;
+  $('noVersions').hidden=!!rows.length;
+  $('versions').hidden=!rows.length;
+  $('appVersion').textContent=about.version?'v'+about.version:'—';
+  $('imageTag').textContent=about.version?'lolipix/leanharbor:'+about.version:'—';
+  const busy=about.checking||requestingUpdate;
+  $('checkUpdates').disabled=busy||!about.version;
+  $('latestRelease').textContent=about.latest?tr('最新发布 v','Latest v')+about.latest:'';
+  $('lastCheck').textContent=about.checked_at?tr('上次检查 ','Last checked ')+localTime(about.checked_at):'';
+  const unavailable=about.stale||!about.version||(!about.latest&&about.checked_at);
+  $('updateState').className=busy?'':unavailable||about.update_available?'warning':'';
+  $('updateState').textContent=busy?tr('正在检查…','Checking…'):
+    unavailable?tr('暂时无法获取更新','Updates unavailable'):
+    !about.latest?tr('尚未检查','Not checked yet'):
+    about.update_available?tr('有可用更新','Update available'):tr('已是最新','Up to date');
+}
+$('aboutProject').onchange=e=>select(e.target.value);
+$('checkUpdates').onclick=async()=>{
+  requestingUpdate=true;
+  $('checkUpdates').disabled=true;
+  $('updateState').textContent=tr('正在检查…','Checking…');
+  $('updateError').hidden=true;
+  try {
+    await post('check-updates');
+  } catch(err) {
+    $('updateError').hidden=false;
+    $('updateError').textContent=err.message;
+  } finally {
+    requestingUpdate=false;
+    refresh();
+  }
+};
+const versionStates={
+  current:tr('已是最新','Up to date'), available:tr('有可用更新','Update available'),
+  ahead:tr('领先于目标版本','Ahead of target'), unknown:tr('版本未知','Unknown version'),
+  unavailable:tr('版本查询不可用','Version check unavailable'), unsupported:tr('暂不支持自动试跑','Automatic trials unsupported')
+};
+const versionPolicies={
+  pinned:tr('仅锁定版本','Pinned only'), stable:tr('自动试跑稳定版','Stable trials'),
+  preview:tr('自动试跑（含 RC）','Trials including RCs')
+};
+function replayAdvisory() {
+  return '<p class="replayAdvisory">'+tr(
+    'Lean v4.36.0 连续复检多个模块时，缓存问题可能导致 LeanChecker 崩溃。建议同时升级 Lean 和 Mathlib 至 v4.37.1 或更新的兼容版本。',
+    'A cache issue in Lean v4.36.0 may crash LeanChecker during multi-module replay. Try upgrading Lean and Mathlib together to v4.37.1 or a later compatible release. ')+
+    '<a href="https://github.com/leanprover/lean4/pull/16320" target="_blank" rel="noopener noreferrer">'+tr('上游修复','Upstream fix')+' #16320'+icon('external')+'</a></p>';
+}
+const versionPair=info=>'Lean '+(info.lean||'—')+' · Mathlib '+(info.mathlib||'—');
+function renderDependencies(panel,run,branch) {
+  const actual=run.dependencies_info;
+  const same=actual?.sha && actual.sha===branch?.sha;
+  const sections=[];
+  function snapshot(label,info) {
+    const rows=(info.dependencies||[]).map(d=>'<tr><th scope="row">'+esc(d.name)+'</th><td>'+esc(d.version||'—')+
+      '</td><td><code title="'+esc(d.rev||'')+'">'+esc(short(d.rev))+'</code></td></tr>').join('');
+    sections.push('<div class="versionLine"><b>'+label+' · '+esc(short(info.sha))+'</b><small>'+esc(versionPair(info))+'</small></div>'+
+      (rows?'<table><thead><tr><th>'+tr('依赖','Dependency')+'</th><th>'+tr('版本','Version')+'</th><th>SHA</th></tr></thead><tbody>'+rows+'</tbody></table>':
+        '<p>'+tr('未记录依赖项。','No dependencies recorded.')+'</p>'));
+  }
+  if(actual) snapshot(same?tr('分支与验证提交','Branch and verified commit'):tr('验证检出提交','Verification checkout'),actual);
+  if(!same && branch?.dependencies) snapshot(tr('分支版本查询','Branch snapshot'),branch);
+  panel.hidden=!sections.length;
+  const body=panel.querySelector('div'), html=sections.join('');
+  if(body.innerHTML!==html) body.innerHTML=html;
+}
+function renderVersions(p,now) {
+  const v=p.versions||{}, u=p.upgrade;
+  const actual=p.result.dependencies_info;
+  $('versions').hidden=false;
+  $('noVersions').hidden=true;
+  $('aboutProject').value=p.id;
+  renderDependencies($('dependencies'),p.result,v);
+  $('currentVersions').textContent=versionPair(actual||v)+(actual && actual.sha!==v.sha?' · '+tr('验证提交 ','Checkout ')+short(actual.sha):'');
+  const stale=(v.stale && v.checked_at) || (v.sha && p.source.sha && v.sha!==p.source.sha);
+  const status=stale?tr('上次查询结果','Last known versions'):versionStates[v.status]||versionStates.unknown;
+  $('versionStatus').textContent=(actual && actual.sha!==v.sha?tr('分支 · ','Branch · '):'')+status+(v.target?' · '+v.target:'');
+  $('versionStatus').className=stale||v.warning||v.status==='unavailable'?'warning':'';
+  const policy=versionPolicies[p.version_policy]||versionPolicies.pinned;
+  const checked=[v.sha && tr('分支快照 ','Branch snapshot ')+short(v.sha),v.checked_at && localTime(v.checked_at)].filter(Boolean).join(' · ');
+  const row=(name,pin,latest)=>'<tr><th scope="row">'+name+'</th><td>'+esc(pin||'—')+'</td><td>'+esc(latest||'—')+'</td></tr>';
+  const comparison='<div class="versionLine"><b>'+esc(policy)+'</b><small>'+esc(checked)+'</small></div>'+
+    '<table><thead><tr><th>'+tr('组件','Package')+'</th><th>'+tr('仓库版本','Repository')+'</th><th>'+tr('最新版本','Latest')+'</th></tr></thead><tbody>'+
+    row('Lean',v.lean,v.latest_lean)+row('Mathlib',v.mathlib,v.latest_mathlib)+'</tbody></table>'+
+    (v.warning||actual?.lean==='v4.36.0'?replayAdvisory():'');
+  if($('comparison').innerHTML!==comparison) $('comparison').innerHTML=comparison;
+  const trial=tr('最近试跑','Last trial');
+  $('trialStatus').innerHTML=(v.warning||actual?.lean==='v4.36.0'?'<span class="warning">'+tr('复检风险','Replay advisory')+'</span>':'')+
+    (u?trial+badge(u):'');
+  $('trial').hidden=!u;
+  if(!u) return;
+  const checks=checkProgress(u.stage);
+  const trialStages={prepare:tr('准备环境','Prepare'),update:tr('更新依赖','Update dependencies')};
+  const stage=checks?tr('自定义验证 ','Custom checks ')+checks:trialStages[u.stage]||stages.find(([key])=>key===u.stage)?.[1]||u.stage;
+  const end=u.state==='RUNNING'?now:u.finished;
+  const details=[stage, u.started && localTime(u.started), end && u.started && elapsed(Math.max(0,end-u.started))];
+  $('trialInfo').innerHTML='<div class="versionLine"><b>'+trial+' · '+esc(u.target||'—')+' · '+esc(short(u.sha))+'</b>'+badge(u)+'</div>'+
+    '<p>'+esc(details.filter(Boolean).join(' · '))+'</p>'+
+    '<p>'+tr('独立环境试跑，不影响锁定版本的验证结果。','This isolated trial does not affect verification of pinned versions.')+'</p>'+
+    (u.summary?'<p>'+esc(localizeError(u.summary))+'</p>':'')+diagnosticMarkup(u.diagnostics||[]);
+  const log=$('trialLog');
+  log.hidden=!u.log;
+  if(log.textContent!==(u.log||'')) {
+    const follow=log.scrollTop+log.clientHeight>=log.scrollHeight-4;
+    log.textContent=u.log||'';
+    if(follow) log.scrollTop=log.scrollHeight;
+  }
+}
 function renderDetail(p,data) {
   const r=p.result, s=p.source;
   $('info').innerHTML='<h2>'+esc(p.repo)+'</h2>'+badge(p);
@@ -243,6 +360,7 @@ function renderDetail(p,data) {
   const effective=p.state==='RUNNING' && checkerModes[r.leanchecker];
   const note=effective && effective!==policy?tr('（本次'+effective+'）',' (this run: '+effective+')'):'';
   $('meta').insertAdjacentHTML('beforeend','<span>'+tr('内核复检','Kernel replay')+' · '+esc(policy+note)+'</span>');
+  renderVersions(p,data.now);
   renderTransfer(p);
   renderAuditProgress($('auditProgress'),r,data.now);
   if(p.state!=='RUNNING') $('auditProgress').hidden=true;
@@ -384,6 +502,7 @@ function editor(p) {
   $('formTitle').textContent=p?tr('编辑仓库','Edit repository'):tr('添加仓库','Add repository'); $('remove').hidden=!p;
   if(p) for(const el of $('settings').elements) if(el.name) el.value=p[el.name]??'';
   $('settings').elements.leanchecker.value=p?.leanchecker || 'inherit';
+  $('settings').elements.version_policy.value=p?.version_policy || 'pinned';
   $('unsafeToken').hidden=safeTransport;
   $('credentials').open=false;
   $('limits').open=false; updateLimitState();
@@ -479,17 +598,18 @@ function duration(ms) {
   if(ms<60000) return (ms/1000).toFixed(1)+tr(' 秒','s');
   return elapsed(Math.floor(ms/1000));
 }
-function viewHistory(on) {
-  $('workspace').hidden=on;
-  $('history').hidden=!on;
-  $('historyNav').setAttribute('aria-current',on?'page':'false');
-  $('dashboardNav').setAttribute('aria-current',on?'false':'page');
-  document.title=(on?tr('验证历史','History'):tr('验证工作台','Dashboard'))+' · LeanHarbor';
+function showPage(page) {
+  for(const [panel,nav] of [['workspace','dashboardNav'],['history','historyNav'],['about','aboutNav']]) {
+    $(panel).hidden=panel!==page;
+    $(nav).setAttribute('aria-current',panel===page?'page':'false');
+    if(panel===page) document.title=$(nav).textContent+' · LeanHarbor';
+  }
+  window.scrollTo(0,0);
   clearTimeout(historyTimer); historySeq++;
-  if(on) loadHistory();
+  if(page==='history') loadHistory();
 }
 function resetHistory() {
-  viewHistory(false);
+  showPage('workspace');
   $('runDetail').close();
   $('historyList').textContent='';
   historySeq++; detailSeq++;
@@ -579,9 +699,10 @@ async function loadHistory() {
     if(seq===historySeq) historyTimer=setTimeout(loadHistory,nextDelay);
   }
 }
-$('dashboardNav').onclick=()=>viewHistory(false);
-$('historyNav').onclick=()=>viewHistory(true);
-$('branchHistory').onclick=()=>{setFilters(current()); viewHistory(true);};
+$('dashboardNav').onclick=()=>showPage('workspace');
+$('historyNav').onclick=()=>showPage('history');
+$('aboutNav').onclick=$('versionLink').onclick=()=>showPage('about');
+$('branchHistory').onclick=()=>{setFilters(current()); showPage('history');};
 $('reloadHistory').onclick=loadHistory;
 $('resetFilters').onclick=()=>{setFilters();scheduleHistory();};
 $('repoFilter').onchange=()=>{setOptions($('repoFilter').value,'');scheduleHistory();};
@@ -601,12 +722,15 @@ function historicalLog() {
   if(text) $('historyLogs').innerHTML=logMarkup(text,pressed($('historicalErrors')));
   else $('historyLogs').textContent=detailRun?.state==='RUNNING'?tr('等待验证日志…','Waiting for logs…'):tr('本次验证未记录日志。','No log was recorded for this run.');
 }
+function diagnosticMarkup(items) {
+  return items.map(d=>
+    '<article class="issue"><b class="'+(d.level==='warning'?'warning':'danger')+'">'+esc(d.level)+'</b> '+
+    '<code>'+esc(d.file)+':'+esc(d.line)+':'+esc(d.column)+'</code><pre>'+esc(d.message)+'</pre></article>').join('');
+}
 function renderDiagnostics(run) {
   const items=run.diagnostics||[];
   $('diagnosticsTab').textContent=tr('问题定位','Diagnostics')+(items.length?' · '+items.length:'');
-  $('diagnosticsSection').innerHTML=items.map(d=>
-    '<article class="issue"><b class="'+(d.level==='warning'?'warning':'danger')+'">'+esc(d.level)+'</b> '+
-    '<code>'+esc(d.file)+':'+esc(d.line)+':'+esc(d.column)+'</code><pre>'+esc(d.message)+'</pre></article>').join('')
+  $('diagnosticsSection').innerHTML=diagnosticMarkup(items)
     || '<p class="message">'+esc(localizeError(run.summary)||tr('没有定位到具体源码行，可查看本次验证日志。','No source line identified. See the log for details.'))+'</p>';
 }
 function checksReport(checks) {
@@ -633,6 +757,7 @@ function renderAudit(audit) {
     [tr('内核复检','Kernel replay')+(mode?' · '+mode:''),kernel[audit.leanchecker]||tr('未执行','Not run')]
   ];
   panel.innerHTML='<div class="auditStats">'+stats.map(([label,n])=>'<div>'+esc(label)+'<b>'+esc(n)+'</b></div>').join('')+'</div>'+
+    (audit.toolchain==='v4.36.0' && [139,-11].includes(audit.leanchecker_exit_code??audit.replay?.exit_code)?replayAdvisory():'')+
     replayPanel(audit.replay)+runLimits(audit.limits||detailRun?.limits)+
     checksReport(audit.checks)+
     (audit.errors||[]).map(err=>'<p class="danger message">'+esc(localizeError(err))+'</p>').join('')+
@@ -686,6 +811,7 @@ function renderRun(run) {
   $('exportReport').disabled=false;
   $('runBody').hidden=false;
   historicalLog();
+  renderDependencies($('runDependencies'),run);
   renderDiagnostics(run);
   renderAuditProgress($('runAuditProgress'),run,run.now);
   renderAudit(run.audit);
