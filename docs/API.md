@@ -80,3 +80,13 @@ For a running check, use `projects[].result.audit_progress` from `/api/state` or
 - `result.limits`, run detail `limits` and the completed report's `audit.limits` contain the resolved numbers for that attempt. A null replay timeout means only the shared deadline applies. A null thread count leaves the Lean runtime default. Older runs may have no limits.
 - While replay is executing, read `audit_progress.replay`. In completed reports read `audit.replay`. The fields `elapsed` and `idle` are seconds since replay began and since the last module announcement (or start). `announcements` counts messages, not completions. `last_module` is the last name printed. `warned` indicates an extended silence. `timeout` and `exit_code` describe termination when known.
 - `sampled_at` is the Unix time in seconds of a checker sample. `cpu_percent` and `peak_cpu_percent` use one core as 100%. `rss_bytes` and `peak_rss_bytes` refer to checker processes. `memory_bytes` and `memory_limit_bytes` come from the verifier's memory cgroup. Unavailable readings are null. A crash report may contain an earlier sample. Neither resource usage nor the worker heartbeat guarantees forward progress.
+
+## Replay coverage and timeouts
+
+`audit_progress.replay` and `audit.replay` include the number of compiled project modules (`modules_total`), distinct expected names reported (`modules_seen`) and confirmed results (`modules_confirmed`). A missing count means unknown. Lean 4.37.1 prints a name immediately before waiting for its task. Only a later announcement or successful process exit confirms the previous result. Other versions show reported counts until successful exit. The search path can include additional objects outside the project. Counters never determine verification success.
+
+`budget_seconds` is the time allowed at the start of replay. `deadline` identifies the binding limit (`replay` or `total`). The completed report lists up to 20 unreported project modules in `unseen_sample`. Old logs with complete announcements can supply counts on read.
+
+## History cleanup
+
+Dashboard sessions can preview all completed records matching the current filters across all pages. A confirmation token is bound to the session, filters and exact set of completed runs. The action removes historical logs, reports, resource settings and dependency snapshots for those attempts. Running and queued jobs, retry scheduling, branch settings, the latest workspace status and logs, and build caches are preserved. SQLite can reuse freed space internally. API tokens cannot clear history.

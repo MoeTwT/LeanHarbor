@@ -181,8 +181,23 @@ function runLimits(limits) {
   ];
   return '<p class="runLimits">'+fields.map(([label,value])=>'<span>'+label+' '+esc(value??'—')+'</span>').join(' · ')+'</p>';
 }
+function replayCounts(r) {
+  if(!Number.isInteger(r?.modules_total)||r.modules_total<=0) return null;
+  const total=r.modules_total, done=r.modules_confirmed, seen=r.modules_seen;
+  const valid=x=>Number.isInteger(x)&&x>=0&&x<=total;
+  const reported=valid(seen)?tr('已输出 ','Reported ')+seen+' / '+total:tr('项目模块共 ','Project modules ')+total;
+  if(!valid(done)) return {total,value:null,text:reported+tr(' · 无法确认通过数量',' · No confirmed count')};
+  return {total,value:done,text:tr('已确认通过 ','Confirmed ')+done+' / '+total+
+    tr(' 个项目模块 · 未确认 ',' project modules · Unconfirmed ')+(total-done)+' · '+reported};
+}
+function replayTimeout(r) {
+  if(r.deadline==='replay') return tr('达到复检单独时限。请在「资源与超时」中增加或清空复检超时。','Replay deadline reached. Increase or clear Replay timeout under Resources and timeouts.');
+  if(r.deadline==='total') return tr('复检时已用完总时限。请在「资源与超时」中增加总超时。','Run deadline reached during replay. Increase Run timeout under Resources and timeouts.');
+  return tr('内核复检超时。','Kernel replay timed out.');
+}
 function replayPanel(r,live=false) {
   if(!r) return '';
+  const counts=replayCounts(r);
   const bytes=n=>Number.isFinite(n)?byteSize(n):'—';
   const percent=n=>Number.isFinite(n)?n.toFixed(1)+'%':'—';
   const peak=tr('峰值 ','peak ');
@@ -196,13 +211,16 @@ function replayPanel(r,live=false) {
   if(Number.isFinite(r.announcements)) details.push(tr('模块输出 ','Module announcements ')+r.announcements);
   if(Number.isFinite(r.idle)) details.push(tr('未输出新模块 ','No module output for ')+elapsed(r.idle));
   if(Number.isFinite(r.exit_code)) details.push(tr('退出码 ','Exit code ')+r.exit_code);
-  return '<div class="replayPanel"><dl>'+stats.map(([label,value,note])=>
+  return '<div class="replayPanel">'+
+    (!live && counts?'<strong>'+esc(counts.text)+'</strong>':'')+
+    (!live && r.unseen_sample?.length?'<p>'+tr('未输出的模块（最多 20 个）','Unreported modules (up to 20)')+' · '+esc(r.unseen_sample.join(' · '))+'</p>':'')+
+    '<dl>'+stats.map(([label,value,note])=>
     '<div><dt>'+label+'</dt><dd>'+esc(value)+' <small>'+esc(note)+'</small></dd></div>').join('')+'</dl>'+
     '<p>'+esc(details.join(' · '))+'</p>'+
     '<p>'+tr('最后输出的模块 ','Last module reported ')+'<code>'+esc(r.last_module||'—')+'</code>'+
     (r.last_module?tr(' · 仅供定位，无法据此判定故障模块。',' · This alone cannot identify a failing module.'):'')+'</p>'+
     (r.warned?'<p role="status">'+tr('长时间没有新模块输出。请结合进程采样和日志判断复检状态。','No new module output for an extended period. Check process samples and logs for activity.')+'</p>':'')+
-    (r.timeout?'<p class="danger">'+tr('内核复检超时。','Kernel replay timed out.')+'</p>':'')+'</div>';
+    (r.timeout?'<p class="danger">'+esc(replayTimeout(r))+'</p>':'')+'</div>';
 }
 function renderAuditProgress(panel,run,now) {
   const a=run.audit_progress;
@@ -212,7 +230,9 @@ function renderAuditProgress(panel,run,now) {
   const title=auditPhases[a.phase];
   const valid=n=>Number.isFinite(n) && n>=0;
   const count=a.phase==='theorems' && valid(a.current);
-  const known=count && valid(a.total) && a.total>0 && a.current<=a.total;
+  const modules=replayCounts(a.replay);
+  const current=modules?modules.value:a.current, total=modules?modules.total:a.total;
+  const known=(count||modules) && valid(current) && valid(total) && total>0 && current<=total;
   const age=valid(a.updated) && valid(now)?Math.max(0,Math.floor(now-a.updated)):0;
   const stale=age>=30;
   const details=[], times=[];
@@ -224,13 +244,19 @@ function renderAuditProgress(panel,run,now) {
       if(known && valid(a.eta) && a.eta>0) details.push(tr('预计剩余 ','ETA ')+elapsed(Math.ceil(a.eta)));
     }
   }
+  if(modules) details.push(modules.text);
+  if(valid(a.replay?.budget_seconds)&&valid(a.elapsed)&&!stale) {
+    const remaining=Math.max(0,Math.ceil(a.replay.budget_seconds-a.elapsed-age));
+    const label=a.replay.deadline==='replay'?tr('复检限时剩余 ','Replay budget left '):tr('总限时剩余 ','Run budget left ');
+    times.push(label+elapsed(remaining));
+  }
   if(valid(a.elapsed)) times.push(tr('已用时 ','Elapsed ')+elapsed(a.elapsed+(stale?0:age)));
   if(valid(a.updated)) times.push(tr('验证器心跳 ','Worker heartbeat ')+fmt(a.updated));
   if(!a.replay && valid(a.idle)) times.push(tr('距上次进展 ','Since last progress ')+elapsed(a.idle+age));
   // The verifier heartbeat is not evidence of theorem or kernel replay progress.
   panel.classList.toggle('stalled',stale || (a.phase==='replay' && !!a.replay?.warned));
-  const percent=known?(Math.floor(10000*a.current/a.total)/100).toFixed(2)+'%':'';
-  const value=known?' max="'+a.total+'" value="'+a.current+'"':'';
+  const percent=known?(Math.round(10000*current/total)/100).toFixed(2)+'%':'';
+  const value=known?' max="'+total+'" value="'+current+'"':'';
   panel.innerHTML='<div class="transferHead"><strong>'+icon('running')+esc(title)+'</strong><b>'+percent+'</b></div>'+
     '<progress aria-label="'+esc(title)+'"'+value+'></progress>'+
     (details.length?'<p>'+esc(details.join(' · '))+'</p>':'')+
@@ -610,6 +636,8 @@ function showPage(page) {
 }
 function resetHistory() {
   showPage('workspace');
+  clearPlan=null;
+  $('clearDialog').close();
   $('runDetail').close();
   $('historyList').textContent='';
   historySeq++; detailSeq++;
@@ -654,18 +682,96 @@ function scheduleHistory(delay=0) {
   clearTimeout(historyTimer); historySeq++;
   offset=0; historyTimer=setTimeout(loadHistory,delay);
 }
+function historyFilters() {
+  const filters={};
+  for(const [key,id] of Object.entries({repo:'repoFilter',branch:'branchFilter',sha:'shaFilter',state:'statusFilter'})) {
+    const value=$(id).value.trim();
+    if(value) filters[key]=value;
+  }
+  if($('shaFilter').value&&!/^[0-9a-f]{1,40}$/i.test(filters.sha||'')) throw Error(tr('提交号只能包含 0–9、a–f','Use only 0–9 and a–f for the commit SHA.'));
+  return filters;
+}
+// Bind each preview to the selected scope. A late response must never enable another deletion.
+let clearPlan=null, clearFilters={};
+function previewFailed(err) {
+  clearPlan=null;
+  $('clearScope').disabled=$('cancelClear').disabled=false;
+  $('clearError').textContent=err.message;
+  $('clearError').hidden=$('retryPreview').hidden=false;
+  $('clearCount').textContent=tr('请重新预览删除范围','Review the scope again');
+  $('confirmClear').hidden=true;
+}
+async function previewClear() {
+  const all=$('clearScope').value==='all';
+  const filters=all?{}:clearFilters;
+  const plan=clearPlan={filters};
+  const labels={repo:tr('仓库','Repository'),branch:tr('分支','Branch'),state:tr('结果','Result'),sha:tr('SHA 前缀','SHA prefix')};
+  $('clearCriteria').innerHTML=all?tr('所有仓库、分支与提交','Every repository, branch and commit'):
+    Object.entries(filters).map(([k,v])=>'<span>'+labels[k]+' · <b>'+esc(k==='state'?names[v]:v)+'</b></span>').join('');
+  $('clearCount').textContent=tr('正在统计可删除的记录…','Counting eligible records…');
+  $('clearError').hidden=$('retryPreview').hidden=true;
+  $('confirmClear').hidden=false;
+  $('confirmClear').disabled=true;
+  try {
+    const {count,token}=await post('history/preview',{filters});
+    if(plan!==clearPlan) return;
+    if(!Number.isSafeInteger(count)||count<0||(count>0&&(!token||typeof token!=='string')))
+      throw Error(tr('删除预览无效','Invalid deletion preview.'));
+    $('clearCount').textContent=count?tr('将删除 '+count+' 条历史记录',count+(count===1?' record will be deleted':' records will be deleted')):
+      tr('没有可删除的记录','No records to delete');
+    if(count) {
+      plan.token=token;
+      $('confirmClear').disabled=false;
+    }
+  } catch(err) {
+    if(plan===clearPlan) previewFailed(err);
+  }
+}
+$('clearHistory').onclick=()=>{
+  try {
+    clearFilters=historyFilters();
+  } catch(err) {
+    $('historyError').textContent=err.message;
+    $('historyError').hidden=false;
+    $('shaFilter').focus();
+    return;
+  }
+  const filtered=Object.keys(clearFilters).length>0;
+  $('clearScope').options[0].disabled=!filtered;
+  $('clearScope').value=filtered?'filtered':'all';
+  $('clearScope').disabled=$('cancelClear').disabled=false;
+  $('clearDialog').showModal();
+  previewClear();
+};
+$('clearScope').onchange=$('retryPreview').onclick=previewClear;
+$('cancelClear').onclick=()=>{clearPlan=null; $('clearDialog').close();};
+$('clearDialog').oncancel=e=>{
+  if($('cancelClear').disabled) e.preventDefault();
+  else clearPlan=null;
+};
+$('confirmClear').onclick=async()=>{
+  const plan=clearPlan;
+  if(!plan?.token||!$('clearDialog').open||$('confirmClear').disabled) return;
+  $('clearScope').disabled=$('confirmClear').disabled=$('cancelClear').disabled=true;
+  $('clearCount').textContent=tr('正在删除…','Deleting…');
+  try {
+    const {deleted}=await post('history/clear',plan);
+    if(plan!==clearPlan) return;
+    clearPlan=null;
+    $('clearDialog').close();
+    toast(tr('已删除 '+deleted+' 条历史记录','Deleted '+deleted+(deleted===1?' record':' records')));
+    scheduleHistory();
+  } catch(err) {
+    if(plan===clearPlan) previewFailed(err);
+  }
+};
 async function loadHistory() {
   clearTimeout(historyTimer);
   if($('history').hidden) return;
   const seq=++historySeq;
   let nextDelay=6000;
   try {
-    const query=new URLSearchParams({limit:PAGE_SIZE,offset});
-    for(const [key,id] of Object.entries({repo:'repoFilter',branch:'branchFilter',sha:'shaFilter',state:'statusFilter'})) {
-      const value=$(id).value.trim();
-      if(value) query.set(key,value);
-    }
-    if(query.has('sha')&&!/^[0-9a-f]{1,40}$/i.test(query.get('sha'))) throw Error(tr('提交号只能包含 0–9、a–f','Use only 0–9 and a–f for the commit SHA.'));
+    const query=new URLSearchParams({limit:PAGE_SIZE,offset,...historyFilters()});
     const result=await getJSON('?'+query);
     if(seq!==historySeq) return;
     const {runs,total}=result;

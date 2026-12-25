@@ -81,6 +81,106 @@ class TestDashboard(unittest.TestCase):
         with patch.object(dashboard, "PASSWORD", ""):
             self.request("state", code=503)
 
+    def test_history_cleanup_requires_browser_session_and_explicit_scope(self):
+        self.enterContext(patch.dict(os.environ, JOURNAL_ROOT=str(self.path.parent)))
+        self.token = "test-" * 10
+        self.enterContext(patch.object(dashboard, "API_TOKEN", self.token))
+        preview = {"filters": {}}
+        clear = preview | {"token": "a" * 64}
+        for path, body in (("history/preview", preview), ("history/clear", clear)):
+            self.request(path, body, code=401)
+        self.login()
+        for path, body in (("history/preview", preview), ("history/clear", clear)):
+            self.request(path, body, code=403)
+            self.request(path, body, code=403, csrf=False)
+        self.token = None
+        self.request("history/preview", preview, code=403, csrf=False)
+        self.request("history/clear", clear, code=403, csrf=False)
+        for filters in (None, [], {"reop": "Test/One"}, {"offset": 2}, {"state": "BAD"},
+                        {"branch": ""}, {"repo": False}, {"sha": "*"}, {"sha": ["a"]}):
+            self.request("history/preview", {"filters": filters}, code=400)
+            self.request("history/clear", clear | {"filters": filters}, code=400)
+        self.request("history/preview", {}, code=400)
+        self.request("history/clear", preview, code=400)
+        self.request("history/clear", preview | {"token": None}, code=400)
+        token = self.request("history/preview", preview)["token"]
+        self.login()
+        self.request("history/clear", preview | {"token": token}, code=400)
+
+    def test_history_clear_across_pages_preserves_live_work(self):
+        self.enterContext(patch.dict(os.environ, JOURNAL_ROOT=str(self.path.parent)))
+        self.login()
+        worker = dashboard.from_project({"repo": "Test/One"})
+        journal = worker.journal
+        sha = "ab" * 20
+        journal.publish(worker.ident, sha, "gen", [(sha, "Proof")] * 25, [])
+        for state in ["PASS"] * 21 + ["FAIL", "INTERRUPTED", "RUNNING"]:
+            run, _, _ = journal.claim(worker, sha)
+            journal.dependencies(run, {"lean": "v4.37.1"})
+            if state != "RUNNING":
+                journal.finish(run, state, 5, "log", {"ok": True}, "summary")
+        worker.result.write_text(json.dumps({"state": "RUNNING", "run_id": run}))
+        worker.logfile.write_text("live log")
+        self.assertEqual(len(self.request("history")["runs"]), 20)
+        self.assertEqual(self.request("history/preview", {"filters": {"state": "RUNNING"}})["count"], 0)
+        filters = {"repo": worker.repo, "branch": worker.branch, "sha": "AB", "state": "PASS"}
+        preview = self.request("history/preview", {"filters": filters})
+        self.assertEqual(preview["count"], 21)
+        confirm = {"filters": filters, "token": preview["token"]}
+        # Even another filter yielding the same IDs requires its own preview.
+        self.request("history/clear", confirm | {"filters": {"state": "PASS"}}, code=400)
+        self.assertEqual(self.request("history/clear", confirm), {"deleted": 21})
+        self.request("history/clear", confirm, code=400)
+        preview = self.request("history/preview", {"filters": {}})
+        self.assertEqual(preview["count"], 2)
+        self.assertEqual(self.request("history/clear", {"filters": {}, "token": preview["token"]}),
+                         {"deleted": 2})
+        self.assertEqual(self.request("history")["total"], 1)
+        self.assertEqual(self.request("history/" + run)["log"], "live log")
+        with journal.db() as db:
+            for table in ("run_limits", "run_dependencies"):
+                self.assertEqual([r[0] for r in db.execute("SELECT run_id FROM " + table)], [run])
+        self.assertEqual(journal.pending(worker.ident), 2)
+        self.assertEqual(tuple(journal.tip(worker.ident)), (sha, "gen"))
+
+    def test_history_cleanup_snapshot_rollback_and_ticket(self):
+        self.enterContext(patch.dict(os.environ, JOURNAL_ROOT=str(self.path.parent)))
+        self.login()
+        worker = dashboard.from_project({"repo": "Test/One"})
+        journal = worker.journal
+        sha = "a" * 40
+        ticket = journal.enqueue(worker.ident, sha)["request"]
+        seq = journal.requested(worker.ident)[0]["seq"]
+        journal.publish(worker.ident, sha, "g", [], [("Proof", seq)])
+        run, _, _ = journal.claim(worker, sha)
+        journal.finish(run, "PASS", 5, "log", {"ok": True}, "summary")
+        preview = self.request("history/preview", {"filters": {}})
+        confirm = {"filters": {}, "token": preview["token"]}
+        with journal.db(True) as db:
+            db.execute("""CREATE TRIGGER abort_delete BEFORE DELETE ON runs
+                          BEGIN SELECT RAISE(ABORT, 'test rollback'); END""")
+        self.request("history/clear", confirm, code=500)
+        self.assertEqual(journal.ticket(ticket)["run_id"], run)
+        self.assertIsNotNone(journal.detail(run)["limits"])
+        with journal.db(True) as db:
+            db.execute("DROP TRIGGER abort_delete")
+        self.request("history/clear", confirm)
+        self.request("history/" + run, code=404)
+        result = self.request("requests/" + ticket)
+        self.assertIsNone(result["run_id"])
+        self.assertEqual(result["state"], "ERROR")
+        journal.publish(worker.ident, sha, "g", [(sha, "Proof")], [])
+        new_run, _, _ = journal.claim(worker, sha)
+        journal.finish(new_run, "FAIL", 5, "log", None, "summary")
+        # Same count, different run. The old preview cannot clear the new failure.
+        self.request("history/clear", confirm, code=400)
+        token = self.request("history/preview", {"filters": {}})["token"]
+        self.request("history/clear", {"filters": {}, "token": token})
+        self.assertIsNone(journal.claim(worker, sha))
+        with journal.db(True) as db:
+            db.execute("UPDATE jobs SET due=0 WHERE state='FAIL'")
+        self.assertEqual(journal.claim(worker, sha)[2], 2)
+
     def test_management(self):
         self.login()
         first = self.request("add", {"repo": "Test/One"})

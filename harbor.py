@@ -362,7 +362,7 @@ class Harbor:
 
         replay = None
 
-        def check(*cmd, stage=None):
+        def check(*cmd, stage=None, replay_modules=()):
             nonlocal replay
             if stage:
                 step = stage
@@ -384,7 +384,7 @@ class Harbor:
             if step in ("toolchain", "cache"):
                 meter = Transfer(step, lambda data: self.progress(step, download=data))
                 meter.tick()
-            elif step in ("audit", "replay", "strict"):
+            elif step in ("audit", "strict"):
                 meter = audit.AuditProgress(
                     step, lambda data: self.progress(step, audit_progress=data), self.append,
                     warn_seconds=self.limits["replay_warn_seconds"])
@@ -396,6 +396,10 @@ class Harbor:
             limit = self.limits["replay_timeout_seconds"]
             budget = min(remaining, limit) if limit else remaining
             bound = "replay" if budget < remaining else "total"
+            meter = audit.AuditProgress(
+                step, lambda data: self.progress(step, audit_progress=data), self.append,
+                warn_seconds=self.limits["replay_warn_seconds"], modules=replay_modules,
+                toolchain=self.dependencies_info.get("lean"), budget=round(budget, 2), deadline=bound)
             self.append(f"[Replay] Lean threads {threads or 'auto'} | budget {budget:.1f}s ({bound})\n")
             code, timed_out = None, False
             try:
@@ -404,7 +408,9 @@ class Harbor:
             except sp.TimeoutExpired:
                 timed_out = True
                 self.append(f"\n[Replay] Timeout ({bound} deadline)\n")
-                raise
+                message = ("Replay timeout reached. Increase or clear Replay timeout."
+                           if bound == "replay" else "Run timeout reached during replay. Increase Run timeout.")
+                raise RuntimeError(f"{message} ({budget:.1f}s){meter.module_summary()}") from None
             except sp.CalledProcessError as exc:
                 code = exc.returncode
                 raise

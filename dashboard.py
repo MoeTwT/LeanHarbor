@@ -9,11 +9,13 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
 from urllib.parse import urlsplit, parse_qs
 
+import audit
 import checks
 import credentials
 import versions
@@ -25,6 +27,7 @@ PASSWORD = os.getenv("WEB_PASSWORD", "")
 API_TOKEN = os.getenv("API_TOKEN", "")
 LOCK = threading.Lock()
 SESSIONS = {}
+HISTORY_SECRET = secrets.token_bytes(32)
 ATTEMPTS = deque()
 MAX_LOG = 128 * 1024
 
@@ -173,6 +176,8 @@ def verify_request(data):
 
 def report(run_id):
     result = Journal().detail(run_id)
+    if result:
+        audit.enrich_replay(result)
     if result and result["state"] == "RUNNING":
         worker = from_project(result)
         result["now"] = int(time.time())
@@ -296,6 +301,21 @@ class Handler(BaseHTTPRequestHandler):
         SESSIONS[token] = now + 12 * 3600
         self.respond(200, {}, cookie="lh_session=" + token)
 
+    def history_cleanup(self, data):
+        if self.bearer():
+            return self.respond(403, {"error": "Use a dashboard session without an API token"})
+        confirm = self.path == "/api/history/clear"
+        fields = {"filters", "token"} if confirm else {"filters"}
+        if data.keys() != fields or (confirm and (not isinstance(data["token"], str)
+                                                  or not re.fullmatch("[a-f0-9]{64}", data["token"]))):
+            raise ValueError("Invalid history cleanup request")
+        key = hmac.digest(HISTORY_SECRET, self.session().encode(), "sha256")
+        try:
+            result = Journal().clear_history(data["filters"], key, data.get("token"))
+        except sqlite3.Error:
+            return self.respond(500, {"error": "Could not update verification history"})
+        return self.respond(200, result)
+
     def do_POST(self):
         api = self.bearer() and self.path == "/api/verify"
         if self.headers.get_content_type() != "application/json" or (
@@ -313,6 +333,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.login(data)
                 if not api and not self.authenticated():
                     return self.respond(401, {"error": "Authentication required"})
+                if self.path in ("/api/history/preview", "/api/history/clear"):
+                    return self.history_cleanup(data)
                 if self.path == "/api/verify":
                     return self.respond(202, verify_request(data))
                 if self.path == "/api/check-updates":

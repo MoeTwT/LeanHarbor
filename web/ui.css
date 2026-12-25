@@ -237,6 +237,20 @@ form p,.error:not(:empty){margin-top:16px}
 .INTERRUPTED{background:#fff4dc;color:#895910}
 
 /* Searchable branch and commit history */
+#history .heading{flex-wrap:wrap}
+#history .heading .actions{margin:0}
+#clearDialog{padding:clamp(16px,4vw,24px);max-height:90vh;overflow-wrap:anywhere}
+#clearDialog h2{font-size:20px}
+#clearDialog label{display:block;font-size:13px;margin-top:16px;color:var(--muted)}
+#clearCriteria,#clearError{margin-top:8px}
+#clearCriteria{display:flex;gap:5px 12px;flex-wrap:wrap}
+#clearCriteria b{font-weight:550;color:var(--ink)}
+.clearNotice{margin:16px 0;border-radius:9px;padding:13px;background:#fff2ee;color:#a63333}
+.clearNotice p{color:inherit;margin-top:4px}
+#confirmClear{background:#b63838;color:white}
+#confirmClear:hover:not(:disabled){background:#9b2929}
+#clearDialog .dialogFoot{flex-wrap:wrap}
+.heading #clearHistory:hover{background:#fff2ee}
 .historyCard{margin-bottom:36px;overflow:hidden}
 #filters{display:grid;grid-template-columns:1.25fr 1fr .88fr 1.1fr auto;align-items:end;gap:15px;padding:22px}
 #filters label{display:grid;gap:6px;font-size:13px;color:var(--muted);min-width:0}

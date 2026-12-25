@@ -106,7 +106,10 @@
  <section id="history" hidden>
   <div class="heading">
    <div><h1>验证历史</h1><p id="historyUpdated"></p></div>
-   <button id="reloadHistory" class="outline" data-icon="refresh">刷新</button>
+   <div class="actions">
+    <button id="reloadHistory" class="outline" data-icon="refresh">刷新</button>
+    <button id="clearHistory" class="outline danger" aria-haspopup="dialog">清空历史</button>
+   </div>
   </div>
   <div class="card historyCard">
    <div id="filters">
@@ -132,6 +135,26 @@
   </div>
  </section>
 </main>
+<dialog id="clearDialog" aria-labelledby="clearTitle" aria-describedby="clearWarning clearKept">
+ <h2 id="clearTitle">清空验证历史</h2>
+ <label for="clearScope">删除范围</label>
+ <select id="clearScope">
+  <option value="filtered">当前筛选结果（所有分页）</option>
+  <option value="all">全部历史记录</option>
+ </select>
+ <p id="clearCriteria"></p>
+ <div class="clearNotice">
+  <strong id="clearCount" role="status"></strong>
+  <p id="clearWarning">相关历史日志和报告也会删除。此操作无法撤销。</p>
+ </div>
+ <p id="clearKept">正在运行和排队的任务不受影响。工作台的最新状态、日志和缓存会保留。</p>
+ <p id="clearError" class="danger" role="alert" hidden></p>
+ <div class="dialogFoot">
+  <button id="cancelClear" class="outline" autofocus>取消</button>
+  <button id="retryPreview" class="outline" hidden>重新预览</button>
+  <button id="confirmClear" disabled>确认删除</button>
+ </div>
+</dialog>
 <dialog id="runDetail" aria-labelledby="runTitle">
  <div class="runHeader">
   <div class="dialogHead">

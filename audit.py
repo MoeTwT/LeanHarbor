@@ -148,7 +148,7 @@ def run_audit(work: Path, check, mode: str = "auto") -> dict:
         if mode != "no":
             if data["checker_available"]:
                 report["leanchecker"] = "failed"
-                check("lake", "env", "leanchecker", "--verbose", *_roots(modules))
+                check("lake", "env", "leanchecker", "--verbose", *_roots(modules), replay_modules=modules)
                 report["leanchecker"] = "passed"
             else:
                 report["leanchecker"] = "unavailable"
@@ -166,6 +166,66 @@ def run_audit(work: Path, check, mode: str = "auto") -> dict:
     return report
 
 
+class ReplayCoverage:
+    """Count only compiled project modules. Other search-path entries may also be replayed."""
+
+    def __init__(self, modules, toolchain):
+        self.expected = set(modules)
+        self.seen = set()
+        # In Lean 4.37.1 checkOlean prints each name *before* t.get,
+        # advancing to the next entry only on success. Other versions can
+        # still report coverage without assuming this ordering.
+        self.ordered = toolchain == "v4.37.1"
+        self.pending = None
+
+    def announce(self, name):
+        self.pending = name if name in self.expected and name not in self.seen else None
+        if self.pending:
+            self.seen.add(name)
+
+    def counts(self, passed=False):
+        total = len(self.expected) or None
+        confirmed = None
+        if total and passed:
+            confirmed = len(self.seen)
+        elif total and self.ordered:
+            confirmed = len(self.seen) - int(self.pending is not None)
+        return dict(modules_total=total, modules_seen=len(self.seen) if total else None,
+                    modules_confirmed=confirmed)
+
+    def final(self, passed):
+        data = self.counts(passed)
+        if self.expected:
+            missing = self.expected - self.seen
+            data["unseen_sample"] = sorted(missing)[:20]
+        return data
+
+
+def enrich_replay(report):
+    """Reconstruct legacy counters on read only when all announcements were retained."""
+    audit = report.get("audit") or {}
+    replay = audit.get("replay")
+    if not replay or "modules_total" in replay or not audit.get("modules"):
+        return
+    coverage = ReplayCoverage(audit["modules"], audit.get("toolchain"))
+    replay["modules_total"] = len(coverage.expected)
+    log = report.get("log") or ""
+    start = log.rfind("[Audit] Running leanchecker kernel replay")
+    if start < 0:
+        return
+    excerpt = log[start:].split("\n[Replay] Timeout (", 1)[0].split("\nAudit:", 1)[0]
+    names = [line[10:].strip() for line in excerpt.splitlines() if line.startswith("replaying ")]
+    if len(names) != replay.get("announcements") or (names and names[-1] != replay.get("last_module")):
+        return
+    for name in names:
+        coverage.announce(name)
+    replay.update(coverage.final(audit.get("leanchecker") == "passed"))
+    if replay.get("timeout"):
+        for scope in ("replay", "total"):
+            if f"[Replay] Timeout ({scope} deadline)" in log[start:]:
+                replay["deadline"] = scope
+
+
 class AuditProgress:
     """Live telemetry only. The checker exit code and report decide the outcome."""
 
@@ -179,7 +239,8 @@ class AuditProgress:
         "strict": "Checking build warnings",
     }
 
-    def __init__(self, stage, publish, log, clock=time.monotonic, *, warn_seconds=300):
+    def __init__(self, stage, publish, log, clock=time.monotonic, *, warn_seconds=300,
+                 modules=(), toolchain=None, budget=None, deadline=None):
         self.publish, self.log, self.clock = publish, log, clock
         self.phase = "starting" if stage == "audit" else stage
         self.kind = stage
@@ -189,12 +250,16 @@ class AuditProgress:
         self.buffer = ""
         if stage == "replay":
             self.warn_seconds = warn_seconds
+            self.coverage = ReplayCoverage(modules, toolchain)
             self.stats = self.last_sample = self.last_live = None
-            self.replay = dict(last_module=None, announcements=0, warned=False,
+            self.replay = dict(**self.coverage.counts(), budget_seconds=budget, deadline=deadline,
+                               last_module=None, announcements=0, warned=False,
                                timeout=False, exit_code=None, sampled_at=None,
                                cpu_percent=None, rss_bytes=None, peak_rss_bytes=None,
                                peak_cpu_percent=None, memory_bytes=None, memory_limit_bytes=None)
         self.log(f"[Audit] {self.phases[self.phase]}\n")
+        if stage == "replay" and self.replay["modules_total"]:
+            self.log(f"[Replay] Project modules: {self.replay['modules_total']}\n")
         self.tick(force=True)
 
     def attach(self, pid):
@@ -209,11 +274,21 @@ class AuditProgress:
         now = self.clock()
         r.update(exit_code=exit_code, timeout=timeout, elapsed=int(now - self.started),
                  idle=int(now - self.changed))
+        r.update(self.coverage.final(exit_code == 0 and not timeout))
         status = f"exit={exit_code}" if exit_code is not None else "no exit code"
         self.log(f"\n[Replay] {status} timeout={timeout} elapsed={r['elapsed']}s"
-                 f" | last announcement={r['last_module'] or '-'} ({r['idle']}s ago)"
+                 f"{self.module_summary()} | last announcement={r['last_module'] or '-'} ({r['idle']}s ago)"
                  f" | sample={r['sampled_at'] or '-'} | {self.resources()}\n")
         return r.copy()
+
+    def module_summary(self):
+        r = self.replay
+        if not r["modules_total"]:
+            return ""
+        counts = f" | modules reported {r['modules_seen']}/{r['modules_total']}"
+        if r["modules_confirmed"] is not None:
+            counts += f" | confirmed {r['modules_confirmed']}/{r['modules_total']}"
+        return counts
 
     def resources(self):
         def metric(key, unit):
@@ -236,7 +311,8 @@ class AuditProgress:
                 # Verbose replay logs announce modules, not completed checks.
                 if line.startswith("replaying ") and (module := line[10:].strip()):
                     self.changed = self.clock()
-                    self.replay.update(last_module=module[:256], warned=False,
+                    self.coverage.announce(module)
+                    self.replay.update(**self.coverage.counts(), last_module=module[:256], warned=False,
                                        announcements=self.replay["announcements"] + 1)
                 continue
             if not line.startswith("[Audit] "):
@@ -297,7 +373,7 @@ class AuditProgress:
             self.last_beat = now
             count = f" | {self.current}/{self.total}" if self.total is not None else ""
             if self.phase == "replay":
-                count += f" | {self.resources()}"
+                count += self.module_summary() + f" | {self.resources()}"
             self.log(f"\n[Audit] Heartbeat | {self.phases[self.phase]}{count} | elapsed {elapsed}s"
                      f" | last checkpoint {idle}s ago\n")
         self.publish(dict(phase=self.phase, current=self.current, total=self.total,

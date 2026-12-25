@@ -1,5 +1,6 @@
 """Durable commit queue, exact-SHA requests and per-attempt verification reports."""
 from contextlib import contextmanager
+import hmac
 import json
 import os
 from pathlib import Path
@@ -103,6 +104,10 @@ class Journal:
             result = dict(row)
             if result["state"] == "REQUESTED":
                 result["state"] = "QUEUED"
+            elif result["state"] in ("PASS", "FAIL", "INTERRUPTED") and result["run_id"] is None:
+                # Keep the job's terminal state for scheduling, but a request
+                # can no longer be resolved to a report after history cleanup.
+                result.update(state="ERROR", error="Verification history was cleared")
             return result
 
     def requested(self, project):
@@ -212,8 +217,11 @@ class Journal:
             db.execute("UPDATE jobs SET state=?,due=? WHERE run_id=?",
                        (state, -1 if crashed else time.time() + 300, run_id))
 
-    def history(self, params):
+    @staticmethod
+    def _history_where(params, *, finished=False):
         values, clauses = [], []
+        if finished:
+            clauses.extend(["state IN ('PASS','FAIL','INTERRUPTED')", "finished IS NOT NULL"])
         for field in ("repo", "branch", "state"):
             if params.get(field):
                 clauses.append(field + "=?")
@@ -224,6 +232,39 @@ class Journal:
             clauses.append("sha GLOB ?")
             values.append(params["sha"].lower() + "*")
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        return where, values
+
+    def clear_history(self, filters, key, token=None):
+        """Preview completed runs or remove exactly the set previously confirmed."""
+        if (not isinstance(filters, dict) or filters.keys() - {"repo", "branch", "state", "sha"}
+                or any(not isinstance(v, str) or not v or v.strip() != v or len(v) > 160
+                       or any(ord(c) < 32 for c in v) for v in filters.values())
+                or ("repo" in filters and not re.fullmatch(r"[\w-]+/[\w.-]+", filters["repo"], re.ASCII))
+                or ("state" in filters and filters["state"] not in ("PASS", "FAIL", "INTERRUPTED", "RUNNING"))):
+            raise ValueError("Invalid history filters")
+        where, values = self._history_where(filters, finished=True)
+        digest = hmac.new(key, json.dumps(filters, sort_keys=True).encode(), "sha256")
+        # Confirmation takes the write lock before collecting IDs. The same
+        # selection backs all statements, including histories larger than one page.
+        with self.db(write=token is not None) as db:
+            db.execute("CREATE TEMP TABLE selection (id TEXT PRIMARY KEY) WITHOUT ROWID")
+            db.execute("INSERT INTO selection SELECT id FROM runs" + where, values)
+            count = 0
+            for row in db.execute("SELECT id FROM selection ORDER BY id"):
+                digest.update(b"\0" + row["id"].encode())
+                count += 1
+            if token is None:
+                return {"count": count, "token": digest.hexdigest()}
+            if not hmac.compare_digest(token, digest.hexdigest()):
+                raise ValueError("History changed or confirmation expired. Preview again.")
+            db.execute("UPDATE jobs SET run_id=NULL WHERE run_id IN (SELECT id FROM selection)")
+            db.execute("DELETE FROM run_limits WHERE run_id IN (SELECT id FROM selection)")
+            db.execute("DELETE FROM run_dependencies WHERE run_id IN (SELECT id FROM selection)")
+            db.execute("DELETE FROM runs WHERE id IN (SELECT id FROM selection)")
+            return {"deleted": count}
+
+    def history(self, params):
+        where, values = self._history_where(params)
         limit = max(1, min(100, int(params.get("limit", 20))))
         offset = max(0, min(2**31, int(params.get("offset", 0))))
         with self.db() as db:

@@ -129,6 +129,9 @@ class TestLimits(unittest.TestCase):
         replay = report["audit"]["replay"]
         self.assertEqual(replay["exit_code"], code)
         self.assertEqual(replay["timeout"], code is None)
+        self.assertEqual((replay["modules_total"], replay["modules_seen"]), (1, 1))
+        self.assertEqual(replay["modules_confirmed"], 1 if code == 0 else None)
+        self.assertEqual(replay["deadline"], "replay" if cap and cap < total else "total")
         self.assertEqual(replay["last_module"], "Demo")
         self.assertEqual(report["state"], "PASS" if code == 0 else "FAIL")
         if code == 139:

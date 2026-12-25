@@ -24,6 +24,11 @@ languageButton.onclick = () => {
 };
 
 const labels = {
+  '清空历史':'Clear history', '清空验证历史':'Clear verification history', '删除范围':'Scope',
+  '当前筛选结果（所有分页）':'Filtered results (all pages)', '全部历史记录':'All history',
+  '相关历史日志和报告也会删除。此操作无法撤销。':'This also deletes the associated historical logs and reports. This action cannot be undone.',
+  '正在运行和排队的任务不受影响。工作台的最新状态、日志和缓存会保留。':'Running and queued jobs will continue. The dashboard keeps the latest status, logs and caches.',
+  '重新预览':'Preview again', '确认删除':'Delete records',
   '关于':'About', '关于 LeanHarbor':'About LeanHarbor',
   '版本与依赖':'Versions and dependencies', '仓库版本与依赖':'Repository versions and dependencies',
   '自托管的 Lean 4 验证服务。自动跟踪 GitHub 分支，构建项目并审计证明。':'Self-hosted Lean 4 verification. Track GitHub branches, build projects and audit proofs automatically.',
@@ -122,8 +127,19 @@ const errorsEn = {
   '附加检查最多 64 步':'Use at most 64 custom steps.',
   '附加检查补全解释器后超过 8192 字符':'Custom checks exceed 8192 characters after adding interpreters.'
 };
+const errorsZh = {
+  'Use a dashboard session without an API token':'请通过已登录的工作台清空历史，不能使用 API 令牌。',
+  'Invalid history cleanup request':'清空请求无效，请重新预览。',
+  'Invalid history filters':'筛选条件无效，请检查后重试。',
+  'Invalid SHA prefix':'提交号前缀无效。',
+  'History changed or confirmation expired. Preview again.':'历史记录已变化或确认已过期，请重新预览。',
+  'Could not update verification history':'无法更新验证历史，请稍后重试。'
+};
 function localizeError(text) {
-  if (!isEnglish || !text) return text;
+  if (!isEnglish && text?.startsWith('Replay timeout reached.')) return '达到复检单独时限。请增加或清空复检超时。';
+  if (!isEnglish && text?.startsWith('Run timeout reached during replay.')) return '内核复检时已用完总时限。请增加总超时。';
+  if (!isEnglish) return Object.hasOwn(errorsZh, text) ? errorsZh[text] : text;
+  if (!text) return text;
   const line = /^附加检查第 (\d+) 行：(.*)$/.exec(text);
   if (line) return 'Custom check, line ' + line[1] + ' · ' + localizeError(line[2]);
   return Object.hasOwn(errorsEn, text) ? errorsEn[text] : text;

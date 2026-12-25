@@ -30,7 +30,7 @@ class TestAudit(unittest.TestCase):
                 source.touch()
         calls = []
 
-        def fake_check(*cmd):
+        def fake_check(*cmd, replay_modules=()):
             calls.append(cmd)
             if cmd[:4] == ("lake", "env", "lean", "--run"):
                 Path(cmd[-1]).write_text(json.dumps({
@@ -60,7 +60,7 @@ class TestAudit(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("TEST_LEAN") == "1", "set TEST_LEAN=1 for real Lean")
     def test_compiled_theorems_across_modules(self):
-        def check(*cmd):
+        def check(*cmd, replay_modules=()):
             subprocess.run(cmd, cwd=self.work, check=True, timeout=120)
 
         toolchain = os.getenv("TEST_AUDIT_TOOLCHAIN", "leanprover/lean4:v4.19.0")

@@ -15,6 +15,46 @@ class TestAuditProgress(unittest.TestCase):
         self.now = 0
         self.meter = AuditProgress("audit", self.events.append, self.logs.append, lambda: self.now)
 
+    def test_confirmed_modules_are_distinct_and_lag_the_announcements(self):
+        meter = AuditProgress("replay", self.events.append, self.logs.append, lambda: self.now,
+                              modules=["Demo", "Demo.A", "Demo.B"], toolchain="v4.37.1",
+                              budget=3600, deadline="replay")
+        self.assertEqual(self.events[-1]["replay"]["modules_total"], 3)
+        meter.feed("replaying Other\r\nreplaying Demo\r\nreplaying Demo\nrepl")
+        meter.feed("aying Demo.A\r\n")
+        self.now = 10
+        meter.tick()
+        r = self.events[-1]["replay"]
+        self.assertEqual((r["modules_seen"], r["modules_confirmed"]), (2, 1))
+        self.assertEqual((r["budget_seconds"], r["deadline"]), (3600, "replay"))
+        self.assertIn("confirmed 1/3", self.logs[-1])
+        final = meter.finish(None, True)
+        self.assertEqual(final["unseen_sample"], ["Demo.B"])
+        self.assertEqual(final["modules_confirmed"], 1)
+
+    def test_unknown_ordering_and_last_module(self):
+        for version in ("v4.37.1", "v4.99.0"):
+            meter = AuditProgress("replay", self.events.append, self.logs.append, lambda: self.now,
+                                  modules=["Demo"], toolchain=version)
+            meter.feed("replaying Demo\n")
+            self.assertEqual(meter.replay["modules_confirmed"], 0 if version == "v4.37.1" else None)
+            self.assertEqual(meter.finish(0, False)["modules_confirmed"], 1)
+
+    def test_old_report_requires_complete_log(self):
+        from audit import enrich_replay
+        replay = dict(last_module="A.B", announcements=2, timeout=True)
+        report = dict(audit=dict(modules=["A", "A.B", "A.C"], replay=replay,
+                                 toolchain="v4.37.1", leanchecker="failed"),
+                      log="[Audit] Running leanchecker kernel replay\nreplaying A\nreplaying A.B\n"
+                          "[Replay] Timeout (replay deadline)\n")
+        truncated = report | {"audit": report["audit"] | {"replay": replay.copy()},
+                              "log": report["log"].replace("replaying A\n", "")}
+        enrich_replay(truncated)
+        self.assertNotIn("modules_confirmed", truncated["audit"]["replay"])
+        enrich_replay(report)
+        self.assertEqual((replay["modules_total"], replay["modules_seen"], replay["modules_confirmed"]), (3, 2, 1))
+        self.assertEqual(replay["deadline"], "replay")
+
     def test_checkpoints_and_heartbeat(self):
         m = self.meter
         self.assertEqual(self.events[-1]["phase"], "starting")
