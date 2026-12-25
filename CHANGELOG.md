@@ -1,5 +1,11 @@
 # LeanHarbor milestones
 
+## 0.5.5
+
+- Track project modules during kernel replay. On Lean 4.37.1 the panel distinguishes confirmed results from module announcements. See the remaining time budget and which timeout stopped the run.
+- Preview and clear completed verification history across all pages or for the current filters. Running and queued jobs, current workspace logs, and caches are preserved.
+- Update web, sync and verify together after active jobs finish. Keep the existing Compose project, volumes and credentials. The 0.5.4 MCP client remains compatible.
+
 ## 0.5.4
 
 - Open About to check LeanHarbor releases, compare Lean and Mathlib versions, inspect locked dependencies and visit the GitHub and Docker Hub projects.

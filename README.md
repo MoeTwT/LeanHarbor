@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 0.5.4](CHANGELOG.md)
+[Version 0.5.5](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
