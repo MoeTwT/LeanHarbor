@@ -2,6 +2,7 @@
 
 import argparse
 import codecs
+import copy
 from contextlib import ExitStack
 import errno
 from functools import lru_cache
@@ -14,11 +15,14 @@ import selectors
 import shlex
 import signal
 import subprocess as sp
+import tempfile
+import threading
 import time
 
 import audit
 import checks
 import credentials
+import versions
 from journal import Journal
 from transfer import Transfer
 
@@ -80,6 +84,8 @@ def run(*command, cwd=None, capture=False, timeout=180, output=None, transfer=No
     with ExitStack() as stack:
         master = slave = None
         env = dict(os.environ, LEAN_NUM_THREADS=str(threads)) if threads else None
+        if command[:3] == ("lake", "update", "mathlib"):
+            env = dict(env or os.environ, MATHLIB_NO_CACHE_ON_UPDATE="1")
         if transfer and transfer.kind in ("lean", "replay"):
             # Elan hides byte counts on pipes. Line-buffer verbose leanchecker
             # output too so module names reach the log even if it crashes.
@@ -215,6 +221,12 @@ class Harbor:
         if self.checker not in ("auto", "yes", "no"):
             raise ValueError("Expected LEANCHECKER=auto|yes|no")
         self.run_id = None
+        self.dependencies_info = None
+        self.upgrade_path = reports / f"{ident}.upgrade.json"
+        self.upgrade_target = None
+        self.version_policy = env.get("VERSION_POLICY", "pinned")
+        if self.version_policy not in ("pinned", "stable", "preview"):
+            raise ValueError("Expected VERSION_POLICY=pinned|stable|preview")
 
     def sync_once(self):
         requests = self.journal.requested(self.ident)
@@ -242,7 +254,10 @@ class Harbor:
             record(self.source, "ERROR", request=self.request, message=message)
             log("SYNC ERROR", message)
             raise
-        record(self.source, "SYNC", sha, request=self.request)
+        info = read(self.source).get("version_info") or {}
+        if info.get("sha") != sha or not info.get("lean"):
+            info = versions.inspect_project(self.mirror, sha)
+        record(self.source, "SYNC", sha, request=self.request, version_info=info)
         log("SYNC", self.repo, self.branch, sha)
 
     def publish(self, sha, requests):
@@ -317,17 +332,33 @@ class Harbor:
         print(text, end="", flush=True)
 
     def stage(self, name, state="RUNNING"):
-        self.journal.stage(self.run_id, name)
+        if not self.upgrade_target:
+            self.journal.stage(self.run_id, name)
         self.progress(name, state)
 
     def progress(self, name, state="RUNNING", download=None, audit_progress=None):
+        if self.upgrade_target:
+            record(self.result, state, self.last, request=self.request, stage=name, target=self.upgrade_target,
+                   started=self.started, finished=None, summary="", dependencies_info=self.dependencies_info)
+            return
         record(self.result, state, self.last, request=self.request, stage=name, run_id=self.run_id,
+               dependencies_info=self.dependencies_info,
                started=self.started, attempt=self.attempts, leanchecker=self.checker, download=download,
                audit_progress=audit_progress, replay_status=self.replay_status, limits=self.limits)
+
+    def capture_versions(self, sha):
+        self.dependencies_info = versions.inspect_work(self.work) | {"sha": sha}
+        if self.run_id and not self.upgrade_target:
+            self.journal.dependencies(self.run_id, self.dependencies_info)
 
     def build(self, sha):
         self.checkout(sha)
         deadline = time.monotonic() + self.timeout
+        if self.upgrade_target:
+            self.stage("prepare")
+            versions.prepare(self.work, self.upgrade_target)
+        else:
+            self.capture_versions(sha)
 
         replay = None
 
@@ -340,7 +371,7 @@ class Harbor:
             elif cmd[:3] == ("lake", "env", "leanchecker"):
                 step = "replay"
             else:
-                step = {"exe": "cache", "check-build": "targets", "env": "audit",
+                step = {"update": "update", "exe": "cache", "check-build": "targets", "env": "audit",
                         "--wfail": "strict"}.get(cmd[1], "build")
             self.stage(step)
             self.append("\n$ " + shlex.join(cmd) + "\n")
@@ -381,17 +412,31 @@ class Harbor:
                 replay = meter.finish(code, timed_out)
 
         check("lean", "--version")
+        if self.upgrade_target:
+            check("lake", "update", "mathlib")
+            versions.check_prepared(self.work, self.upgrade_target)
+            self.capture_versions(sha)
         fetch_mathlib(self.work, self.cache, check)
         if not self.targets:
             check("lake", "check-build")
         # Build first so warning-only failures (in particular sorry) still have
         # current .olean files available for the declaration report.
         check("lake", "build", *self.targets)
+        # Lake can create a manifest even if the repository did not ship one.
+        self.capture_versions(sha)
+        if self.upgrade_target:
+            versions.check_prepared(self.work, self.upgrade_target)
         self.stage("audit")
         self.append("\n[Audit] Looking for compiled project modules\n")
         self.audit = audit.run_audit(self.work, check, self.checker)
         report = self.audit
         report["limits"] = self.limits
+        report["toolchain"] = self.dependencies_info.get("lean")
+        if report["toolchain"] == "v4.36.0" and report.get("leanchecker_exit_code") in (139, -11):
+            hint = ("Lean 4.36.0 may hit the findOLean cache bug during multi-module replay. "
+                    "Try a compatible newer Lean and Mathlib pair. See https://github.com/leanprover/lean4/pull/16320")
+            report["errors"].append(hint)
+            self.append(hint + "\n")
         if replay is not None:
             report["replay"] = replay
         self.replay_status = report["leanchecker"]
@@ -436,6 +481,7 @@ class Harbor:
         self.run_id, self.last, self.attempts = job
         sha = self.last
         self.audit = None
+        self.dependencies_info = None
         self.replay_status = None
         self.started = int(time.time())
         clock = time.monotonic()
@@ -457,6 +503,46 @@ class Harbor:
         log(state, sha, summary)
         return True
 
+    def upgrade_once(self):
+        """Test one compatible pair on a disposable checkout outside the commit queue."""
+        if self.version_policy == "pinned":
+            return False
+        source = self.snapshot()
+        info = source.get("version_info") or {}
+        sha = source["sha"]
+        if source["state"] != "SYNC" or not sha or info.get("sha") != sha:
+            return False
+        comparison = versions.describe(self.mirror.parent, info, self.version_policy)
+        if comparison["status"] != "available":
+            return False
+        target = comparison["target"]
+        previous = read(self.upgrade_path)
+        if (previous["sha"], previous.get("target"), previous.get("request")) == (sha, target, self.request):
+            return False
+        trial = copy.copy(self)
+        trial.result = self.upgrade_path
+        trial.logfile = trial.result.with_suffix(".log")
+        trial.upgrade_target = target
+        trial.last = sha
+        trial.run_id = trial.audit = trial.replay_status = trial.dependencies_info = None
+        trial.started = int(time.time())
+        trial.logfile.write_text(f"Trial {sha} → {target}\n")
+        trial.stage("checkout")
+        try:
+            with tempfile.TemporaryDirectory(prefix="leanharbor-upgrade-", dir=self.work.parent) as tmp:
+                trial.work = Path(tmp)
+                trial.build(sha)
+        except Exception as exc:
+            state, summary = "FAIL", str(exc)[:500]
+            stage = read(trial.result).get("stage", "checkout")
+        else:
+            state, summary, stage = "PASS", "", "done"
+        trial.append(f"\nTrial {state} {summary}\n")
+        record(trial.result, state, sha, request=self.request, target=target, stage=stage,
+               started=trial.started, finished=int(time.time()), summary=summary,
+               dependencies_info=trial.dependencies_info)
+        return True
+
     def status(self):
         source = self.snapshot()
         result = read(self.result)
@@ -476,7 +562,9 @@ class Harbor:
                 latest = self.journal.history(dict(repo=self.repo, branch=self.branch,
                                                    sha=source["sha"], limit=1))["runs"]
                 state = latest[0]["state"] if latest else "PENDING"
+        comparison = versions.describe(self.mirror.parent, source.pop("version_info", None) or {}, self.version_policy)
         return dict(repo=self.repo, branch=self.branch, state=state, source=source,
+                    version_policy=self.version_policy, versions=comparison,
                     result=result, pending=pending)
 
 
@@ -493,7 +581,7 @@ def projects(path=REGISTRY):
 
 def from_project(project):
     env = dict(os.environ)
-    for key in ("repo", "branch", "targets", "checks", "strict", "mathlib_cache", "poll_seconds", "request"):
+    for key in ("repo", "branch", "targets", "checks", "strict", "mathlib_cache", "poll_seconds", "request", "version_policy"):
         if key in project:
             env[key.upper()] = str(project[key])
     for key, (low, high) in LIMIT_RANGES.items():
@@ -542,12 +630,64 @@ class Scheduler:
                 return True
             if worker.verify_once():
                 return True
+        # All ready commit jobs have priority over elective upgrade trials.
+        if self.role == "verify":
+            for key in self.queue:
+                project, worker, _ = self.active[key]
+                if project.get("version_policy", "pinned") != "pinned" and worker.upgrade_once():
+                    return True
         return False
+
+
+def recover_trials(reports):
+    for path in reports.glob("*.upgrade.json"):
+        if not re.fullmatch(r"[a-f0-9]{20}\.upgrade\.json", path.name):
+            continue
+        trial = read(path)
+        if trial["state"] == "RUNNING":
+            trial.pop("timestamp", None)
+            trial.update(state="INTERRUPTED", finished=int(time.time()), summary="Verifier restarted before completion")
+            record(path, **trial)
+
+
+MIRROR_ROOT = Path("/mirror")
+
+
+def update_pending(registry, mirror):
+    try:
+        requested = registry.with_name("check-updates").stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
+    if time.time_ns() - requested > 120_000_000_000:
+        return None
+    if read(mirror / "updates.json").get("requested") != requested:
+        return requested
+
+
+def refresh_versions():
+    # Only sync has write access to /mirror. Web requests are coalesced, and
+    # no remote service is contacted on the HTTP or commit verification path.
+    due = 0
+    while True:
+        try:
+            requested = update_pending(REGISTRY, MIRROR_ROOT)
+            if requested or time.monotonic() >= due:
+                versions.refresh_app(MIRROR_ROOT, force=bool(requested))
+                versions.refresh(MIRROR_ROOT, force=bool(requested))
+                record(MIRROR_ROOT / "updates.json", "DONE", requested=requested)
+                due = time.monotonic() + 3600
+        except Exception as exc:
+            log("Release check failed", type(exc).__name__)
+        time.sleep(2)
 
 
 def serve(role):
     if role == "verify":
-        Journal().recover(os.getenv("REPORT_ROOT", "/reports"))
+        reports = Path(os.getenv("REPORT_ROOT", "/reports"))
+        Journal().recover(reports)
+        recover_trials(reports)
+    elif role == "sync":
+        threading.Thread(target=refresh_versions, daemon=True).start()
     scheduler = Scheduler(role)
     log("Starting", role)
     while True:

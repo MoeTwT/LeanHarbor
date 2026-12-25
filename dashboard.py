@@ -16,7 +16,8 @@ from urllib.parse import urlsplit, parse_qs
 
 import checks
 import credentials
-from harbor import LIMIT_RANGES, REGISTRY, from_project, projects, read
+import versions
+from harbor import LIMIT_RANGES, MIRROR_ROOT, REGISTRY, from_project, projects, read, update_pending
 from journal import Journal, diagnostics
 
 STATIC = Path(__file__).with_name("web")
@@ -36,6 +37,7 @@ def normalize(data):
         return value.strip()
 
     project = dict(repo=field("repo"), branch=field("branch", "main"),
+                   version_policy=field("version_policy", "pinned"),
                    leanchecker=field("leanchecker", "inherit"),
                    checks=checks.normalize(data.get("checks", "")),
                    targets=field("targets", os.getenv("TARGETS", ""), 512),
@@ -80,13 +82,14 @@ def update(action, data):
         elif action == "edit":
             # Clients predating the new settings must not silently disable checks.
             data = {**{key: entry.get(key, "") for key in LIMIT_RANGES},
+                    "version_policy": entry.get("version_policy", "pinned"),
                     "checks": entry.get("checks", ""),
                     "leanchecker": entry.get("leanchecker", "inherit")} | data
             updated = normalize(data)
             # Tuning the next run must not enqueue a duplicate of the current tip.
             if (not data.get("github_token") and not data.get("clear_token")
                     and all(updated[k] == entry.get(k, data.get(k)) for k in updated
-                            if k not in LIMIT_RANGES and k not in ("request", "paused"))):
+                            if k not in LIMIT_RANGES and k not in ("request", "paused", "version_policy"))):
                 updated["request"] = entry.get("request", "")
             entry.update(updated, paused=entry["paused"])
         elif action in ("pause", "resume", "run"):
@@ -197,10 +200,18 @@ def dashboard(selected):
         row.setdefault("leanchecker", "inherit")
         row["has_token"] = bool(row.pop("_credential", ""))
         row.pop("no_legacy", None)
+        trial = read(worker.upgrade_path)
+        row["upgrade"] = trial if trial["state"] != "WAIT" else None
+        if row["upgrade"] and worker.ident == selected:
+            text = tail(worker.upgrade_path.with_suffix(".log"))[-16384:]
+            current = read(worker.upgrade_path)
+            if all(current.get(k) == trial.get(k) for k in ("sha", "target", "started", "request")):
+                trial.update(log=text, diagnostics=diagnostics(text)[:40])
         rows.append(row)
         if worker.ident == selected:
             selected_log = tail(worker.logfile)
-    return {"projects": rows, "log": selected_log, "now": int(time.time()), "metrics": metrics()}
+    about = versions.about(MIRROR_ROOT) | {"checking": bool(update_pending(REGISTRY, MIRROR_ROOT))}
+    return {"projects": rows, "log": selected_log, "now": int(time.time()), "metrics": metrics(), "about": about}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -304,6 +315,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(401, {"error": "Authentication required"})
                 if self.path == "/api/verify":
                     return self.respond(202, verify_request(data))
+                if self.path == "/api/check-updates":
+                    if not update_pending(REGISTRY, MIRROR_ROOT):
+                        REGISTRY.with_name("check-updates").touch(mode=0o600)
+                    return self.respond(202, {"checking": True})
                 if self.path == "/api/logout":
                     SESSIONS.pop(self.session(), None)
                     return self.respond(200, {}, cookie="lh_session=; Max-Age=0")

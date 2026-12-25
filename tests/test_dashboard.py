@@ -45,6 +45,29 @@ class TestDashboard(unittest.TestCase):
     def login(self):
         self.request("login", {"password": dashboard.PASSWORD})
 
+    def test_about_and_version_policy(self):
+        self.request("check-updates", {}, code=401)
+        self.login()
+        with patch.object(dashboard, "MIRROR_ROOT", self.path.parent):
+            self.assertEqual(self.request("state")["about"]["version"], "0.5.4")
+            self.request("check-updates", {}, code=403, csrf=False)
+            self.request("check-updates", {}, code=202)
+            self.assertTrue(self.request("state")["about"]["checking"])
+            from harbor import record
+            stamp = self.path.with_name("check-updates").stat().st_mtime_ns
+            record(self.path.with_name("updates.json"), "DONE", requested=stamp)
+            self.assertFalse(self.request("state")["about"]["checking"])
+        data = {"repo": "test/demo"}
+        item = self.request("add", data)
+        row = self.request("state")["projects"][0]
+        self.assertEqual(row["version_policy"], "pinned")
+        self.request("edit", data | item | {"version_policy": "stable"})
+        self.request("edit", data | item)
+        updated = self.request("state")["projects"][0]
+        self.assertEqual(updated["request"], row["request"])
+        self.assertEqual(updated["version_policy"], "stable")
+        self.request("edit", data | item | {"version_policy": "invalid"}, code=400)
+
     def test_access(self):
         self.request("state", code=401)
         self.request("add", {"repo": "Test/A"}, code=401)

@@ -256,6 +256,87 @@ class TestClient(unittest.TestCase):
         self.assertEqual([item[:2] for item in self.api.calls],
                          [("GET", "/api/state"), ("GET", "/api/history/" + run_id)])
 
+    def test_about_mcp_and_older_server(self):
+        old = json.loads(self.cli("about").stdout)
+        self.assertEqual(old["client_version"], "0.5.4")
+        self.assertIsNone(old["version"])
+        self.assertIsNone(old["update_available"])
+        about = {"version": "0.5.4", "latest": "0.5.3", "update_available": False,
+                 "checked_at": 100, "stale": False, "checking": True}
+        self.api.replies["/api/state"]["about"] = about | {"internal": "hidden"}
+        message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": "leanharbor_about"}}
+        response = json.loads(self.cli("mcp", payload=json.dumps(message) + "\n").stdout)["result"]
+        self.assertFalse(response["isError"])
+        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "0.5.4"})
+        self.assertEqual(self.api.calls, [("GET", "/api/state", {}, None)] * 2)
+
+    def test_versions_filters_and_selected_trial_over_mcp(self):
+        project_id = "c5" * 10
+        trial = {"sha": SHA, "target": "v4.37.1", "state": "FAIL", "stage": "build",
+                 "started": 100, "finished": 120, "summary": "error",
+                 "log": "x" * 9000 + "final", "diagnostics": [{"line": 7, "message": "y" * 1500}] * 42,
+                 "extra": "internal"}
+        versions = {"lean": "v4.36.0", "mathlib": "v4.36.0", "status": "available",
+                    "latest_lean": "v4.37.1", "latest_mathlib": "v4.37.1", "target": "v4.37.1",
+                    "warning": True, "checked_at": 110, "stale": False, "sha": SHA}
+        project = {"id": project_id, "repo": "example/lean", "branch": "main",
+                   "version_policy": "stable", "versions": versions, "upgrade": trial}
+        self.api.replies["/api/state"] = {
+            "projects": [project, project | {"id": "aa" * 10, "branch": "dev"},
+                         project | {"id": "bb" * 10, "repo": "example/other"}],
+            "log": "regular verification",
+        }
+        projects = json.loads(self.cli("projects").stdout)
+        self.assertNotIn("versions", projects[0])
+        self.assertNotIn("upgrade", projects[0])
+        summary, = json.loads(self.cli("versions", "--repo", "example/lean", "--branch", "main").stdout)
+        self.assertEqual(summary["versions"], versions)
+        self.assertEqual(summary["version_policy"], "stable")
+        self.assertEqual(summary["upgrade"]["state"], "FAIL")
+        self.assertNotIn("log", summary["upgrade"])
+        self.assertNotIn("diagnostics", summary["upgrade"])
+        self.assertNotIn("extra", summary["upgrade"])
+        message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": "leanharbor_versions", "arguments": {"id": project_id.upper()}}}
+        response = json.loads(self.cli("mcp", payload=json.dumps(message) + "\n").stdout)["result"]
+        self.assertFalse(response["isError"])
+        detail, = json.loads(response["content"][0]["text"])
+        self.assertEqual(detail["id"], project_id)
+        self.assertEqual(detail["upgrade"]["log"], trial["log"][-8192:])
+        self.assertEqual(len(detail["upgrade"]["diagnostics"]), 40)
+        self.assertEqual(len(detail["upgrade"]["diagnostics"][0]["message"]), 1024)
+        self.assertEqual(self.api.calls, [("GET", "/api/state", {}, None)] * 2 +
+                         [("GET", "/api/state", {"id": [project_id]}, None)])
+        self.assertEqual(Client().versions(id=project_id, branch="dev"), [])
+
+    def test_distinct_branch_and_run_dependency_snapshots(self):
+        dep = {"name": "mathlib", "version": "v4.37.1", "rev": "aa" * 20}
+        branch = {"sha": "bc" * 20, "lean": "v4.37.1", "mathlib": "v4.37.1",
+                  "dependencies": [dep | {"url": "internal"}]}
+        run = {"sha": SHA, "lean": "v4.36.0", "mathlib": "v4.36.0",
+               "dependencies": [{"name": "mathlib", "version": "v4.36.0", "rev": "bb" * 20},
+                                {"name": "local", "version": None, "rev": None}]}
+        self.report["dependencies_info"] = run
+        self.api.replies["/api/state"]["projects"][0].update(
+            versions=branch, result={"run_id": "run1", "dependencies_info": run, "request": "hidden"})
+        row, = Client().versions()
+        self.assertEqual(row["versions"]["dependencies"], [dep])
+        self.assertEqual(row["versions"]["sha"], branch["sha"])
+        self.assertEqual(row["result"], {"run_id": "run1", "dependencies_info": run})
+        self.assertEqual(Client().projects()[0]["result"], {"run_id": "run1"})
+        self.assertEqual(Client().report("run1")["dependencies_info"], run)
+
+    def test_versions_old_server_and_invalid_project_id(self):
+        self.cli("versions", "--id", "../state", code=2)
+        self.cli("versions", "--id", SHA, code=2)
+        self.assertFalse(self.api.calls)
+        row, = Client().versions()
+        self.assertEqual(row["repo"], "example/lean")
+        self.assertIsNone(row["versions"])
+        self.assertIsNone(row["upgrade"])
+        self.assertIsNone(row["version_policy"])
+
     def test_poll_running_automatic_run_to_completion(self):
         self.report.update(request=None, state="RUNNING")
         with patch("leanharbor_client.time", wraps=time) as clock:
@@ -339,8 +420,11 @@ class TestClient(unittest.TestCase):
         replies = [json.loads(line) for line in self.cli("mcp", payload=wire).stdout.splitlines()]
         self.assertEqual([x["id"] for x in replies], [1, 2, 3, 4, 5])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.5.3")
-        self.assertEqual(len(replies[1]["result"]["tools"]), 5)
+        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.5.4")
+        tools = {t["name"]: t for t in replies[1]["result"]["tools"]}
+        self.assertEqual(len(tools), 7)
+        self.assertTrue(tools["leanharbor_about"]["annotations"]["readOnlyHint"])
+        self.assertTrue(tools["leanharbor_versions"]["annotations"]["readOnlyHint"])
         self.assertIn("example/lean", replies[2]["result"]["content"][0]["text"])
         self.assertEqual(json.loads(replies[3]["result"]["content"][0]["text"])["state"], "PASS")
         self.assertTrue(replies[4]["result"]["isError"])

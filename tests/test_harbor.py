@@ -47,6 +47,85 @@ class TestHarbor(unittest.TestCase):
         self.assertEqual(self.h.status()["source"]["sha"], sha)
         return sha
 
+    def add_pair(self):
+        (self.remote / "lean-toolchain").write_text("leanprover/lean4:v4.18.0\n")
+        with (self.remote / "lakefile.toml").open("a") as out:
+            out.write('[[require]]\nname = "mathlib"\ngit = "https://github.com/leanprover-community/mathlib4"\nrev = "v4.18.0"\n')
+        return self.push()
+
+    def test_trial_failure_dedup_and_interruption(self):
+        from harbor import read, record, recover_trials
+        sha = self.add_pair()
+        self.h.work.mkdir()
+        marker = self.h.work / "marker"
+        marker.touch()
+        self.assertFalse(self.h.upgrade_once())
+        self.h.version_policy = "stable"
+        self.assertFalse(self.h.upgrade_once())  # missing remote versions
+        def fail(trial, commit):
+            self.assertEqual(sha, commit)
+            self.assertNotEqual(self.h.work, trial.work)
+            trial.stage("update")
+            raise ValueError("update failed")
+        with patch("harbor.versions.describe", return_value=dict(status="available", target="v4.19.0")), \
+                patch.object(Harbor, "build", fail):
+            self.assertTrue(self.h.upgrade_once())
+            self.assertFalse(self.h.upgrade_once())
+        self.assertTrue(marker.exists())
+        self.assertFalse(self.h.result.exists())
+        self.assertEqual(self.h.status()["pending"], 1)
+        self.assertEqual(read(self.h.upgrade_path)["stage"], "update")
+        self.assertEqual(read(self.h.upgrade_path)["state"], "FAIL")
+        record(self.h.upgrade_path, "RUNNING", sha, target="v4.19.0", stage="prepare")
+        recover_trials(self.h.result.parent)
+        self.assertEqual(read(self.h.upgrade_path)["state"], "INTERRUPTED")
+        self.assertFalse(list(self.h.work.parent.glob("leanharbor-upgrade-*")))
+
+    def test_dependencies_in_failed_history_and_crash_hint(self):
+        (self.remote / "lean-toolchain").write_text("leanprover/lean4:v4.36.0\n")
+        sha = self.push()
+        def command(*cmd, **opts):
+            if cmd[0] == "git":
+                return run(*cmd, **opts)
+        report = dict(leanchecker="failed", leanchecker_exit_code=139, theorem_count=1,
+                      unfinished_count=0, errors=["Exit 139"])
+        with patch("harbor.audit.run_audit", return_value=report), patch("harbor.run", side_effect=command):
+            self.assertTrue(self.h.verify_once())
+        self.assertEqual(self.h.status()["state"], "FAIL")
+        detail = self.h.journal.detail(self.h.run_id)
+        self.assertEqual(detail["dependencies_info"]["sha"], sha)
+        self.assertEqual(detail["dependencies_info"]["lean"], "v4.36.0")
+        self.assertIn("findOLean", detail["log"])
+        self.assertEqual(detail["audit"]["toolchain"], "v4.36.0")
+
+    @unittest.skipUnless(os.getenv("TEST_LEAN") == "1", "requires local Lean 4.19")
+    def test_real_lake_trial_local_dependency(self):
+        from harbor import read
+        sha = self.add_pair()
+        fixture = self.root / "mathlib"
+        fixture.mkdir()
+        (fixture / "lakefile.toml").write_text('name = "mathlib"\n')
+        (fixture / "lean-toolchain").write_text("leanprover/lean4:v4.19.0\n")
+        run("git", "init", "-q", cwd=fixture)
+        run("git", "add", ".", cwd=fixture)
+        run("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "commit", "-qm", "fixture", cwd=fixture)
+        run("git", "tag", "v4.19.0", cwd=fixture)
+        self.h.version_policy = "stable"
+        self.h.cache = "no"
+        with patch.dict(os.environ, {
+                "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_1": f"url.{fixture.as_uri()}.insteadOf",
+                "GIT_CONFIG_VALUE_1": "https://github.com/leanprover-community/mathlib4",
+        }), patch("harbor.versions.describe", return_value=dict(status="available", target="v4.19.0")):
+            self.assertTrue(self.h.upgrade_once())
+        trial = read(self.h.upgrade_path)
+        self.assertEqual(trial["state"], "PASS", trial)
+        self.assertEqual(trial["sha"], sha)
+        self.assertEqual(trial["dependencies_info"]["mathlib"], "v4.19.0")
+        self.assertEqual(self.h.status()["versions"]["mathlib"], "v4.18.0")
+        self.assertFalse(self.h.result.exists())
+        self.assertEqual(self.h.status()["pending"], 1)
+
     def test_configuration(self):
         for bad in ({"REPO": "OWNER/REPO"}, {"REPO": "https://github.com/a/b"},
                     {"STRICT": "false"}, {"POLL_SECONDS": "0"}, {"TARGETS": "--help"}):

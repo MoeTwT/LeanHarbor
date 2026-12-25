@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS by_branch ON runs(repo,branch,started);
 CREATE INDEX IF NOT EXISTS by_commit ON runs(sha);
 CREATE TABLE IF NOT EXISTS run_limits (run_id TEXT PRIMARY KEY, settings TEXT NOT NULL);
-PRAGMA user_version=2;
+CREATE TABLE IF NOT EXISTS run_dependencies (run_id TEXT PRIMARY KEY, snapshot TEXT NOT NULL);
+PRAGMA user_version=3;
 """
 FIELDS = ("id,repo,branch,sha,subject,request,attempt,state,started,finished,"
           "duration_ms,stage,summary")
@@ -69,7 +70,7 @@ class Journal:
         conn = sqlite3.connect(self.path, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 3:
                 conn.executescript(SCHEMA)
             if write:
                 conn.execute("BEGIN IMMEDIATE")
@@ -186,6 +187,10 @@ class Journal:
             db.execute("INSERT INTO run_limits VALUES(?,?)", (run_id, json.dumps(worker.limits)))
             return run_id, job["sha"], job["attempt"] + 1
 
+    def dependencies(self, run_id, info):
+        with self.db(True) as db:
+            db.execute("INSERT OR REPLACE INTO run_dependencies VALUES(?,?)", (run_id, json.dumps(info)))
+
     def stage(self, run_id, stage):
         with self.db(True) as db:
             db.execute("UPDATE runs SET stage=? WHERE id=?", (stage, run_id))
@@ -235,7 +240,9 @@ class Journal:
             if not row:
                 return None
             limits = db.execute("SELECT settings FROM run_limits WHERE run_id=?", (run_id,)).fetchone()
+            deps = db.execute("SELECT snapshot FROM run_dependencies WHERE run_id=?", (run_id,)).fetchone()
             return timed(row) | dict(
+                dependencies_info=json.loads(deps[0]) if deps else None,
                 limits=json.loads(limits[0]) if limits else None,
                 log=zlib.decompress(row["log"]).decode() if row["log"] else "",
                 audit=json.loads(zlib.decompress(row["audit"])) if row["audit"] else None,
