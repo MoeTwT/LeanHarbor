@@ -49,6 +49,24 @@ def _memory_files(proc: Path, root: Path) -> tuple[Path, Path]:
     return directory / usage, directory / limit
 
 
+def container_memory(proc=Path("/proc"), root=Path("/sys/fs/cgroup")):
+    """Read this process's cgroup without depending on a running Lean job."""
+    usage = limit = None
+    status = "unknown"
+    try:
+        current, maximum = _memory_files(proc, root)
+        usage = _number(current)
+        raw = maximum.read_bytes().strip()
+        if raw == b"max" or int(raw) >= 1 << 60:
+            status = "unlimited"
+        elif int(raw) > 0:
+            limit = int(raw)
+            status = "limited"
+    except (OSError, ValueError):
+        pass
+    return dict(memory_bytes=usage, memory_limit_bytes=limit, limit_status=status)
+
+
 def _checker(directory: Path, pgid: int) -> tuple[tuple[str, int], int, int, int] | None:
     # After the final ')' the first field is state (proc_pid_stat field 3).
     head, _, fields = (directory / "stat").read_bytes().rpartition(b") ")

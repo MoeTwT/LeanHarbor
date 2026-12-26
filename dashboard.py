@@ -193,15 +193,36 @@ def report(run_id):
     return result
 
 
+def verifier_memory():
+    sample = read(Path(os.getenv("REPORT_ROOT", "/reports")) / "verifier-memory.json")
+    if not isinstance(sample, dict) or type(sample.get("timestamp")) is not int:
+        return None
+    timestamp = sample["timestamp"]
+    if not 0 <= int(time.time()) - timestamp <= 35:
+        return None
+    status = sample.get("limit_status")
+    used, limit = sample.get("memory_bytes"), sample.get("memory_limit_bytes")
+    if status not in ("limited", "unlimited", "unknown"):
+        return None
+    if used is not None and (type(used) is not int or used < 0):
+        return None
+    if status == "limited" and (type(limit) is not int or limit <= 0):
+        return None
+    return dict(timestamp=timestamp, memory_bytes=used, limit_status=status,
+                memory_limit_bytes=limit if status == "limited" else None)
+
+
 def dashboard(selected):
     rows = []
     selected_log = ""
+    memory = verifier_memory()
     for project in projects(REGISTRY):
         worker = from_project(project)
         result = worker.status()
         if project.get("paused"):
             result["state"] = "PAUSED"
         row = project | result
+        row["verifier_memory"] = memory
         row.setdefault("leanchecker", "inherit")
         row["has_token"] = bool(row.pop("_credential", ""))
         row.pop("no_legacy", None)
@@ -216,7 +237,7 @@ def dashboard(selected):
         if worker.ident == selected:
             selected_log = tail(worker.logfile)
     about = versions.about(MIRROR_ROOT) | {"checking": bool(update_pending(REGISTRY, MIRROR_ROOT))}
-    return {"projects": rows, "log": selected_log, "now": int(time.time()), "metrics": metrics(), "about": about}
+    return {"verifier_memory": memory, "projects": rows, "log": selected_log, "now": int(time.time()), "metrics": metrics(), "about": about}
 
 
 class Handler(BaseHTTPRequestHandler):

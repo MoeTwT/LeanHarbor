@@ -80,7 +80,7 @@ async function refresh() {
     $('updated').textContent=tr('每 2 秒刷新 · 更新于 ','Refreshes every 2 seconds · Updated ')+fmt(data.now);
     $('empty').hidden=!!rows.length; $('layout').hidden=!rows.length;
     renderAbout(data.about);
-    renderSummary(); renderMetrics(data.metrics, data.now); renderList();
+    renderSummary(); renderMetrics(data.metrics, data.now, data.verifier_memory); renderList();
     if(current()) renderDetail(current(),data);
     else $('auditProgress').hidden=$('transfer').hidden=true;
   } catch(e) {
@@ -598,11 +598,18 @@ $('download').onclick=()=>{
   link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);
 };
 
-function renderMetrics(metrics, now) {
+function renderMetrics(metrics, now, memory) {
+  const fresh=memory && now>=memory.timestamp && now-memory.timestamp<=35;
+  const used=fresh && Number.isFinite(memory.memory_bytes)?byteSize(memory.memory_bytes):'—';
+  const limit=!fresh?tr('暂无数据','No data'):
+    memory.limit_status==='unlimited'?tr('未设上限','Unlimited'):
+    memory.limit_status==='limited' && memory.memory_limit_bytes>0?byteSize(memory.memory_limit_bytes):tr('未知','Unknown');
+  const verifier='<span class="verifierMemory">'+tr('验证容器内存','Verifier memory')+
+    ' <b>'+used+'</b> '+tr('上限','Limit')+' <b>'+limit+'</b></span>';
   const pending=rows.reduce((n,p)=>n+(p.paused?0:Math.max(0,(p.pending||0)-(p.state==='RUNNING'?1:0))),0);
   const queue='<span class="queueCount">'+icon('clock')+' '+tr('等待验证','Queued')+' <b>'+pending+'</b></span>';
   if(!metrics || now-metrics.timestamp>90) {
-    $('metrics').innerHTML=queue+'<span>'+tr('暂无验证节点数据','No verifier metrics available')+'</span>';
+    $('metrics').innerHTML=queue+verifier+'<span>'+tr('暂无验证节点数据','No verifier metrics available')+'</span>';
     return;
   }
   const cpu=metrics.cpu_percent;
@@ -611,7 +618,7 @@ function renderMetrics(metrics, now) {
   const meter=(name,value,label)=>'<span>'+name+'<progress aria-label="'+name+'" value="'+Math.max(0,Math.min(value||0,100))+'" max="100"></progress><b>'+label+'</b></span>';
   const usage=(name,used,total)=>meter(name,total?used/total*100:0,total?bytes(used)+' / '+bytes(total):'—');
   $('metrics').innerHTML=queue+meter('CPU',cpu,Number.isFinite(cpu)?cpu.toFixed(1)+'%':'—')+
-    usage(tr('内存','Memory'),metrics.memory_used,metrics.memory_total)+usage(tr('磁盘','Disk'),metrics.disk_used,metrics.disk_total);
+    usage(tr('主机内存','Host memory'),metrics.memory_used,metrics.memory_total)+verifier+usage(tr('磁盘','Disk'),metrics.disk_used,metrics.disk_total);
 }
 
 // History pagination and filters survive navigation back to the live workspace.

@@ -23,6 +23,7 @@ import audit
 import checks
 import credentials
 import versions
+from replay_stats import container_memory
 from journal import Journal
 from transfer import Transfer
 
@@ -687,11 +688,22 @@ def refresh_versions():
         time.sleep(2)
 
 
+def publish_memory(reports):
+    # Shared reports are writable only by verify. Never sample the web cgroup.
+    while True:
+        try:
+            record(reports / "verifier-memory.json", "LIVE", **container_memory())
+        except OSError as exc:
+            log("Verifier memory unavailable", type(exc).__name__)
+        time.sleep(10)
+
+
 def serve(role):
     if role == "verify":
         reports = Path(os.getenv("REPORT_ROOT", "/reports"))
         Journal().recover(reports)
         recover_trials(reports)
+        threading.Thread(target=publish_memory, args=(reports,), daemon=True).start()
     elif role == "sync":
         threading.Thread(target=refresh_versions, daemon=True).start()
     scheduler = Scheduler(role)

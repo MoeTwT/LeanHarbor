@@ -45,11 +45,26 @@ class TestDashboard(unittest.TestCase):
     def login(self):
         self.request("login", {"password": dashboard.PASSWORD})
 
+    def test_idle_verifier_memory(self):
+        from harbor import record
+        self.login()
+        self.assertIsNone(self.request("state")["verifier_memory"])
+        path = self.path.with_name("verifier-memory.json")
+        record(path, "LIVE", memory_bytes=123, memory_limit_bytes=12<<30, limit_status="limited")
+        self.assertEqual(self.request("state")["verifier_memory"]["memory_limit_bytes"], 12<<30)
+        self.request("add", {"repo": "test/demo"})
+        data = self.request("state")
+        self.assertEqual(data["projects"][0]["verifier_memory"], data["verifier_memory"])
+        with patch.object(dashboard.time, "time", return_value=data["verifier_memory"]["timestamp"]+36):
+            self.assertIsNone(dashboard.verifier_memory())
+        path.write_text("[]")
+        self.assertIsNone(dashboard.verifier_memory())
+
     def test_about_and_version_policy(self):
         self.request("check-updates", {}, code=401)
         self.login()
         with patch.object(dashboard, "MIRROR_ROOT", self.path.parent):
-            self.assertEqual(self.request("state")["about"]["version"], "0.5.5")
+            self.assertEqual(self.request("state")["about"]["version"], "0.5.6")
             self.request("check-updates", {}, code=403, csrf=False)
             self.request("check-updates", {}, code=202)
             self.assertTrue(self.request("state")["about"]["checking"])

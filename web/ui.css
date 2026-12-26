@@ -225,6 +225,7 @@ form p,.error:not(:empty){margin-top:16px}
 .overview{margin-bottom:22px}
 .overview #summary{border:none;margin:0;box-shadow:none}
 #metrics{padding:13px 24px;justify-content:space-between;gap:14px 20px;border-top:1px solid var(--line);flex-wrap:wrap}
+#metrics>span.verifierMemory{gap:6px;flex-wrap:wrap}
 #metrics>span{gap:10px;color:var(--muted);font-size:12px}
 #metrics b{color:var(--ink);font-variant-numeric:tabular-nums;font-weight:550}
 #metrics progress{appearance:none;border:none;width:clamp(40px,5vw,80px);height:6px;border-radius:6px;overflow:hidden;background:#e2eaf0;color:var(--brand)}
@@ -332,6 +333,7 @@ form p,.error:not(:empty){margin-top:16px}
  #nav{margin-left:5px;gap:4px}
  #metrics{display:grid;grid-template-columns:1fr 1fr}
  #metrics>span{justify-content:space-between}
+ #metrics>span.verifierMemory{grid-column:1/-1;justify-content:flex-start}
  #metrics progress{flex:1}
  #filters{grid-template-columns:1fr 1fr;padding:15px}
  #resetFilters{grid-column:2;justify-self:end;height:auto!important;padding:0}

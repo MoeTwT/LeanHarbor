@@ -1,5 +1,10 @@
 # LeanHarbor milestones
 
+## 0.5.6
+
+- Show verifier cgroup memory usage and limit on the overview and in each MCP project even while idle. Separate host RAM from container memory. Samples expire after 35 seconds.
+- Recreate the verify and web services together, retaining their shared reports volume. No Docker socket or additional privileges are needed.
+
 ## 0.5.5
 
 - Track project modules during kernel replay. On Lean 4.37.1 the panel distinguishes confirmed results from module announcements. See the remaining time budget and which timeout stopped the run.

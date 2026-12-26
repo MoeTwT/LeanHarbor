@@ -137,3 +137,23 @@ class TestReplayStats(unittest.TestCase):
             finally:
                 proc.communicate("\n", timeout=12)
         self.assertIsNone(monitor.sample()["sampled_at"])
+
+
+class TestContainerMemory(unittest.TestCase):
+    def test_idle_limits(self):
+        from replay_stats import container_memory
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "self").mkdir()
+        for version, group, usage, limit in [
+            ("0::/", root, "memory.current", "memory.max"),
+            ("5:memory:/verify", root / "memory/verify", "memory.usage_in_bytes", "memory.limit_in_bytes"),
+        ]:
+            group.mkdir(parents=True, exist_ok=True)
+            (root / "self/cgroup").write_text(version)
+            (group / usage).write_text("100")
+            for raw, status, expected in [("max", "unlimited", None), ("bad", "unknown", None),
+                                          (str(2**63-4096), "unlimited", None),
+                                          (str(8<<30), "limited", 8<<30), (str(12<<30), "limited", 12<<30)]:
+                (group / limit).write_text(raw)
+                self.assertEqual(container_memory(root, root), dict(memory_bytes=100,
+                                  memory_limit_bytes=expected, limit_status=status))
