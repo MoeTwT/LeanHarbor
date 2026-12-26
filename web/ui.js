@@ -599,13 +599,20 @@ $('download').onclick=()=>{
 };
 
 function renderMetrics(metrics, now, memory) {
+  const bytes=n=> n>=2**40 ? (n/2**40).toFixed(1)+' TiB'
+    : n>=2**30 ? (n/2**30).toFixed(1)+' GiB' : (n/2**20).toFixed(0)+' MiB';
+  const meter=(name,value,label)=>'<span>'+name+'<progress aria-label="'+name+'" value="'+Math.max(0,Math.min(value||0,100))+'" max="100"></progress><b>'+label+'</b></span>';
+  const usage=(name,used,total)=>meter(name,total?used/total*100:0,total?bytes(used)+' / '+bytes(total):'—');
+  const name=tr('验证容器内存','Verifier memory');
   const fresh=memory && now>=memory.timestamp && now-memory.timestamp<=35;
-  const used=fresh && Number.isFinite(memory.memory_bytes)?byteSize(memory.memory_bytes):'—';
-  const limit=!fresh?tr('暂无数据','No data'):
+  const hasUsage=fresh && Number.isFinite(memory.memory_bytes) && memory.memory_bytes>=0;
+  const limited=fresh && memory.limit_status==='limited' && Number.isFinite(memory.memory_limit_bytes) && memory.memory_limit_bytes>0;
+  const fallback=!fresh?tr('暂无数据','No data'):
     memory.limit_status==='unlimited'?tr('未设上限','Unlimited'):
-    memory.limit_status==='limited' && memory.memory_limit_bytes>0?byteSize(memory.memory_limit_bytes):tr('未知','Unknown');
-  const verifier='<span class="verifierMemory">'+tr('验证容器内存','Verifier memory')+
-    ' <b>'+used+'</b> '+tr('上限','Limit')+' <b>'+limit+'</b></span>';
+    limited?byteSize(memory.memory_limit_bytes):tr('上限未知','Unknown limit');
+  const verifier=hasUsage && limited
+    ? usage(name,memory.memory_bytes,memory.memory_limit_bytes)
+    : '<span class="verifierMemory">'+name+' <b>'+(hasUsage?byteSize(memory.memory_bytes)+' / ':limited?'— / ':'')+fallback+'</b></span>';
   const pending=rows.reduce((n,p)=>n+(p.paused?0:Math.max(0,(p.pending||0)-(p.state==='RUNNING'?1:0))),0);
   const queue='<span class="queueCount">'+icon('clock')+' '+tr('等待验证','Queued')+' <b>'+pending+'</b></span>';
   if(!metrics || now-metrics.timestamp>90) {
@@ -613,10 +620,6 @@ function renderMetrics(metrics, now, memory) {
     return;
   }
   const cpu=metrics.cpu_percent;
-  const bytes=n=> n>=2**40 ? (n/2**40).toFixed(1)+' TiB'
-    : n>=2**30 ? (n/2**30).toFixed(1)+' GiB' : (n/2**20).toFixed(0)+' MiB';
-  const meter=(name,value,label)=>'<span>'+name+'<progress aria-label="'+name+'" value="'+Math.max(0,Math.min(value||0,100))+'" max="100"></progress><b>'+label+'</b></span>';
-  const usage=(name,used,total)=>meter(name,total?used/total*100:0,total?bytes(used)+' / '+bytes(total):'—');
   $('metrics').innerHTML=queue+meter('CPU',cpu,Number.isFinite(cpu)?cpu.toFixed(1)+'%':'—')+
     usage(tr('主机内存','Host memory'),metrics.memory_used,metrics.memory_total)+verifier+usage(tr('磁盘','Disk'),metrics.disk_used,metrics.disk_total);
 }

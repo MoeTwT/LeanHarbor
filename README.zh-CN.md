@@ -2,7 +2,7 @@
 
 [本地 Codex 接入](docs/CODEX.md) · [English](README.md) · [安全说明](SECURITY.md) · [Apache-2.0](LICENSE)
 
-在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v0.5.6 通过中英文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
+在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v0.5.7 通过中英文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
 
 ![两个示例仓库的验证结果及证明错误](docs/dashboard.png)
 

@@ -1,5 +1,9 @@
 # LeanHarbor milestones
 
+## 0.5.7
+
+- Display verifier memory as a usage bar with used and total values alongside host memory. Show text only when there is no reliable ratio.
+
 ## 0.5.6
 
 - Show verifier cgroup memory usage and limit on the overview and in each MCP project even while idle. Separate host RAM from container memory. Samples expire after 35 seconds.
