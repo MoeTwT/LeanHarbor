@@ -101,15 +101,17 @@ class ReleaseTests(unittest.TestCase):
         versions.refresh_app(self.root, force=True)
         versions.refresh(self.root, force=True)
         self.get.assert_called_once()
-        self.get.return_value = '{"tag_name":"v0.10.0"}'
+        major, minor, _ = map(int, versions.VERSION.split("."))
+        future = f"{major}.{minor + 1}.0"
+        self.get.return_value = json.dumps({"tag_name": "v" + future})
         self.clock.return_value += 1
         versions.refresh_app(self.root, force=True)
         self.assertTrue(versions.about(self.root)["update_available"])
-        self.get.return_value = '{"tag_name":"v0.11.0","prerelease":true}'
+        self.get.return_value = json.dumps({"tag_name": f"v{major}.{minor + 2}.0", "prerelease": True})
         self.clock.return_value += 60
         versions.refresh_app(self.root, force=True)
         self.assertTrue(versions.about(self.root)["stale"])
-        self.assertEqual(versions.about(self.root)["latest"], "0.10.0")
+        self.assertEqual(versions.about(self.root)["latest"], future)
         self.assertEqual(versions.describe(self.root, self.info, "stable")["target"], NEW)
         self.get.side_effect = fake_get
         versions.refresh(self.root, force=True)

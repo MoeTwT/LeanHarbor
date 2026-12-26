@@ -26,6 +26,30 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m unittest discover -s tests -v
 
+  compatibility:
+    name: Older clients, servers and journal upgrades
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: MoeTwT/LeanHarbor
+          ref: ba9b2a021c27bb470e17a0b998eee21bdbcaaeb0
+          path: previous-release
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: MoeTwT/LeanHarbor
+          ref: 7ed61aac57462666676797aa4b128e6405befb63
+          path: legacy-release
+          persist-credentials: false
+      - run: |
+          python3 -I ci/compatibility.py legacy-release
+          python3 -I ci/compatibility.py previous-release
+
   lean:
     name: Real Lake builds and kernel replay
     runs-on: ubuntu-24.04

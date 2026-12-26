@@ -1,8 +1,8 @@
 # LeanHarbor 群晖安装指南
 
-[本地 Codex 接入](docs/CODEX.md) · [English](README.md) · [安全说明](SECURITY.md) · [Apache-2.0](LICENSE)
+[安装](#在-dsm-上安装) · [升级、备份与排查](docs/OPERATIONS.md#中文) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json) · [本地 Codex 接入](docs/CODEX.md) · [English](README.md) · [安全说明](SECURITY.md) · [Apache-2.0](LICENSE)
 
-在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v0.9.0 通过中英文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
+在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v1.0.0 通过中英文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
 
 ## 导出报告、只读分享与徽章
 
@@ -38,7 +38,7 @@
 
 ## 验证模式与队列
 
-**从 0.5.9 或 0.6.0 升级**　等正在运行的任务结束，停止三个服务并备份数据卷。保留项目名和原有卷，一起更新 web、sync 和 verify。首次启动自动迁移至 SQLite 架构 v5，保留旧记录和队列。0.6.0 之前的记录没有模式信息。请勿混用新旧服务。
+历史记录保留当时采集的证据，0.6.0 之前的记录没有模式信息。更换镜像前请先阅读[升级与回退说明](docs/OPERATIONS.md#中文)。
 
 「立即验证」可在已有任务运行时给面板显示的提交排队。可临时指定 Lake 目标、模式和快速失败策略。未指定的选项在任务启动时按分支配置确定。每组不同的构建目标使用独立缓存，频繁切换会占用更多磁盘。
 
@@ -95,7 +95,7 @@
 
 **从源码构建**
 
-1. 在套件中心安装 **Container Manager**。从 GitHub [下载源码 ZIP](https://github.com/MoeTwT/LeanHarbor/archive/refs/heads/main.zip)，用 File Station 解压到受限目录。找到同时包含 `docker-compose.yml`、`Dockerfile`、`web` 和 `secrets` 的那一层。
+1. 在套件中心安装 **Container Manager**。从 GitHub [下载源码 ZIP](https://github.com/MoeTwT/LeanHarbor/archive/refs/tags/v1.0.0.zip)，用 File Station 解压到受限目录。找到同时包含 `docker-compose.yml`、`Dockerfile`、`web` 和 `secrets` 的那一层。
 2. 在同一层把 `.env.example` 复制为 `.env`。填写下列配置，第一行等号后面填入自己的随机密码，第二行换成 NAS 的实际局域网 IPv4 地址。初次安装可以保留 `REPO=OWNER/REPO`，登录面板后再添加证明项目。
 
 ```dotenv
@@ -112,15 +112,15 @@ LEANCHECKER=auto
 
 ### 同一局域网的 Codex
 
+新接入使用 `/api/v1/`，原有的 `/api/` 接口继续可用。新版 CLI 和 MCP 默认自动选择 API 版本。配置后运行 `python3 leanharbor_client.py capabilities` 可查看协商结果与服务器提供的功能。具体接口见[接口文档](docs/API.md)和 [OpenAPI 文件](docs/openapi.json)。
+
 先在面板添加可信的证明仓库与分支，再在运行 Codex 的电脑上将 `leanharbor_client.py` 放在固定目录中。确认本机有 Python 3.11+。桌面端首次安装用 `python3 leanharbor_client.py setup --desktop`，无需安装 Codex CLI。已注册的用户只需在原路径替换客户端并重启应用，运行 ID 和请求号都能查询。在客户端目录使用 Codex CLI 时，macOS 或 Linux 执行 `python3 leanharbor_client.py setup`，Windows 执行 `py -3 .\leanharbor_client.py setup`。输入 NAS 的局域网地址和隐藏的 API_TOKEN。注册完成后新开 Codex 会话。
 
 可以先告诉 Codex “调用 leanharbor_projects，验证仓库的当前已推送提交。核对 SHA 并给出错误位置和审计结果。” 具体的 MCP 配置、故障排查和自动修复后复验约定见[接入手册](docs/CODEX.md)。只有授权 Codex 修改并推送代码后才能进行修复闭环。服务本身没有 GitHub 写权限。
 
 ### 从旧版升级
 
-保留原来的项目名、卷、`.env` 和 `secrets` 下的令牌文件。将新版代码和 Compose 文件放入原项目目录，按上面示例补全原 `.env`。如果曾直接修改旧版 YAML，请把原有仓库及分支设置复制到 `.env`。重新构建并创建 web、sync 和 verify 容器。命令行可执行 `docker compose up -d --build`。保留原数据卷。首次升级会补齐 Git 镜像的历史对象，可能花费较长时间。新版会验证每个分支的当前提交，不会追溯重建旧版未保存的运行记录。
-
-面板首次解锁时会导入原有 REPO、BRANCH 及验证设置，随后以 registry 卷内的配置为准。请在面板中增删仓库，后续修改 .env 中的 REPO 不会重置清单。未启用面板时，后台仍使用已有清单，若清单尚未创建则沿用旧版单仓库配置。
+1.0.0 沿用 0.9.0 的 SQLite 架构 7。请按[操作手册](docs/OPERATIONS.md#中文)停机备份、升级三个服务并验收。务必保留原项目名、卷、凭据挂载和自定义资源限制。已有仓库清单即使为空也优先于初始环境变量。修改已保存的分支时请使用面板。
 
 ### 管理仓库
 
@@ -235,10 +235,18 @@ docker compose exec -T verify python3 /opt/harbor.py status
 
 ## 调整资源与检查范围
 
-默认每 300 秒拉取一次，空闲的验证容器每 2 秒检查本地镜像，轮流处理各仓库的任务。当前分支头的自动验证失败后每 5 分钟重试，最多尝试 3 次。若 leanchecker 以 139 或 -11 退出，保留失败记录并停止自动重试。可手动重跑，也可等新提交。显式 API 请求每次只运行一次。
+默认每 300 秒拉取一次，空闲的验证容器每 2 秒检查本地镜像，轮流处理各仓库的任务。符合重试条件的分支头自动任务失败后每 5 分钟重试，最多尝试 3 次。证明策略违规时停止自动重试。若 leanchecker 以 139 或 -11 退出，保留失败记录并停止自动重试。可手动重跑，也可等新提交。显式 API 请求每次只运行一次。
 
 | .env 设置 | 默认 | 用途 |
 | --- | --- | --- |
+| REPO / BRANCH | `OWNER/REPO` / `main` | 仓库占位符表示初始清单为空。可指定 GitHub 仓库名和精确分支 |
+| WEB_BIND / WEB_PORT | `127.0.0.1` / 8787 | 面板绑定地址和端口 |
+| WEB_PASSWORD / API_TOKEN | 均为空 | 面板密码至少 12 位，机器接口另设至少 32 位令牌 |
+| VERIFY_MODE | inherit | 新分支的验证模式 |
+| QUEUE_POLICY | all | 排队策略，可设 all、latest、hybrid 或 manual |
+| FAIL_FAST | yes | 严格验证发现未完成声明时在复检前停止 |
+| LEAN_NUM_THREADS | 2 | 默认构建和复检线程数 |
+| LEANHARBOR_IMAGE_DIGEST | 空 | 可选，由部署者提供的验证镜像摘要 |
 | POLL_SECONDS | 300 | 拉取间隔，最小 60 秒 |
 | LEANCHECKER | auto | 自动检测工具链中的 leanchecker，可选 yes 或 no |
 | STRICT | yes | 使用 `lake --wfail build`，构建报告的警告都会导致失败，包括通常的 sorry 警告 |

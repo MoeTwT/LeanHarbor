@@ -1,5 +1,11 @@
 # LeanHarbor milestones
 
+## 1.0.0
+
+- Introduce the stable bearer API under `/api/v1/`, a capability endpoint, structured errors and an OpenAPI 3.1 contract available from About. Existing unversioned routes remain available.
+- Let CLI and MCP clients discover the API with a read-only request. Only a missing discovery endpoint enables automatic fallback. Verification submissions never retry on another route.
+- Exercise both directions of compatibility with the pinned 0.5.9 and 0.9.0 releases, including queued work, reports and existing share links. The journal stays at schema 7. Add bilingual deployment, upgrade, backup and rollback instructions.
+
 ## 0.9.0
 
 - Export terminal attempts as offline HTML, Markdown, canonical JSON or a scoped SVG badge. Include the stored toolchain, dependency manifest, checked declarations, policy, coverage, reuse and build recipe when recorded.

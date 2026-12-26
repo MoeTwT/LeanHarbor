@@ -24,3 +24,7 @@
 !reports.py
 !sharing.py
 !evidence.py
+!api_v1.py
+!docs/
+docs/*
+!docs/openapi.json

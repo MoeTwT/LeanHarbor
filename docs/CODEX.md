@@ -10,7 +10,7 @@ LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 
 
 ## 2. 在本地 Codex 电脑上一键注册
 
-**已注册的桌面用户升级 v0.9.0** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
+**已注册的桌面用户升级 v1.0.0** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
 
 **首次连接桌面端** 只需 Python 3.11 以上版本，无需安装 Codex CLI。将可信版本的脚本放在固定目录中，避免使用会被其他人改写的脚本路径。进入该目录后，按系统选择一条命令。
 
@@ -76,6 +76,20 @@ tool_timeout_sec = 90
 
 默认摘要仅返回最后 8192 个日志字符和最多 40 条诊断。出现 `log_truncated` 或 `diagnostics_truncated` 时可用 `full=true` 获取服务端保留的内容。单条 `truncated` 代表该诊断已被截短。
 
+### 确认客户端和 NAS 的 API 版本
+
+运行 `python3 leanharbor_client.py capabilities` 或调用只读工具 `leanharbor_capabilities`。查看 `client_version`、服务端 `version` 和本次使用的 `api_version`。v1 服务端还提供 `features`、`report_schema` 和 `openapi`。功能列表描述服务端支持的接口，不代表某个验证项目已开启这些功能。HTTP 契约见 [API 文档](API.md) 和 [OpenAPI 文件](openapi.json)。
+
+本机环境变量 `LEANHARBOR_API_VERSION` 有三种取值，无需修改 NAS 配置或已有令牌。
+
+| 取值 | 行为 |
+| --- | --- |
+| `auto`（默认） | 每次 CLI 命令或 MCP 工具调用先用令牌读取 `GET /api/v1/capabilities`，随后在同一次操作和轮询中沿用选定的路径。只有发现接口返回 404 才使用旧路径 |
+| `1` | 固定使用 `/api/v1/`，适合明确要求稳定接口的脚本。不会自动切换到旧路径 |
+| `legacy` | 固定使用 `/api/`，可用于兼容性排查。功能查询返回 `api_version="legacy"` 和 `features=null`，服务端版本未知时 `version=null` |
+
+认证失败、重定向、响应异常或网络错误都会停止自动协商。客户端不会为切换 API 版本而重发验证请求。若提交后连接断开且未取得请求号，请先核对队列与历史，避免重复排队。若新版 NAS 意外显示 `legacy`，检查反向代理是否放行了 `/api/v1/` 并转发了认证头。
+
 ### 查看自动验证或跟踪复验
 
 服务端和客户端均升级至 0.6.0 后，调用 `leanharbor_queue(id=项目ID)` 查看队列。单次验证的 `mode` 支持 `inherit`、`quick`、`daily`、`full`、`paper`。CLI 示例为 `python3 leanharbor_client.py verify owner/repo main "$sha" --mode quick --targets Mini`。可加 `--fail-fast` 或 `--no-fail-fast`。在报告中核对 `options`，快速构建或指定目标通过不能代表整个项目已经复检。旧版服务器可能忽略新参数。
@@ -89,6 +103,7 @@ tool_timeout_sec = 90
 
 | MCP 工具 | 参数 | 用途 |
 | --- | --- | --- |
+| `leanharbor_capabilities` | 无 | 只读查看客户端与服务端版本、选用的 API 版本、功能清单和接口文档路径 |
 | `leanharbor_about` | 无 | 查看 LeanHarbor 服务端版本、客户端版本和更新状态 |
 | `leanharbor_projects` | 无 | 查看受监控的仓库、分支和当前状态 |
 | `leanharbor_versions` | 可选 `repo`、`branch`、项目 `id` | 只读查询 Lean、Mathlib 版本和最近一次升级试跑。指定项目 ID 时附试跑日志和诊断 |

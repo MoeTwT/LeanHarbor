@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 0.9.0](CHANGELOG.md)
+[Version 1.0.0](CHANGELOG.md) · [Quick start](#quick-start) · [Deployment, upgrades and recovery](docs/OPERATIONS.md#english) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -40,7 +40,7 @@ The workspace displays the last 128 KiB. Log rotation preserves the first source
 
 ## Verification modes and queue
 
-**Upgrade from 0.5.9 or 0.6.0.** Wait for active runs to finish. Stop all three services and back up the volumes. Keep the existing project and volumes, then upgrade web, sync and verify together. Startup migrates the journal to SQLite schema v5. Runs before 0.6.0 have no mode information.
+Previous runs keep their original evidence. Runs before 0.6.0 have no mode information. See the [upgrade checklist](docs/OPERATIONS.md#upgrade-and-restore) before changing images.
 
 Use **Verify now** to queue the displayed commit, even during a run. Override the mode, Lake targets or early stopping for this job only. Unspecified values follow branch settings at claim time. Each target set uses a separate build cache and can consume additional disk space.
 
@@ -127,26 +127,28 @@ Scripts must exist at the checked-out revision. Use relative .sh or .py paths, s
 
 ## Quick start
 
-Use Docker Compose v2. Each proof repository needs a root `lean-toolchain` and `lakefile.toml` or `lakefile.lean`. Pin the toolchain and commit `lake-manifest.json` for reproducible dependencies.
+For the published amd64 image, use the [prebuilt deployment steps](docs/OPERATIONS.md#choose-a-deployment). To build from source, use Docker Compose v2 and the commands below. Each proof repository needs a root `lean-toolchain` and `lakefile.toml` or `lakefile.lean`. Pin the toolchain and commit `lake-manifest.json` for reproducible dependencies.
 
 ```sh
-git clone https://github.com/MoeTwT/LeanHarbor.git
+git clone --branch v1.0.0 https://github.com/MoeTwT/LeanHarbor.git
 cd LeanHarbor
 cp .env.example .env
+chmod 600 .env
 ```
 
 Set `WEB_PASSWORD` in `.env` to a unique random password of at least 12 characters. Leave `REPO=OWNER/REPO` to start with an empty dashboard. For private repositories, set up [read-only credentials](SECURITY.md) first.
 
 ```sh
+docker compose config --quiet
 docker compose up -d --build
-docker compose logs -f sync verify
+docker compose ps
 ```
 
 Open [the local dashboard](http://127.0.0.1:8787) and sign in. For NAS access set `WEB_BIND` to the NAS LAN IPv4 address and visit that address on port 8787. Use a trusted network and an HTTPS reverse proxy. Never forward this port directly to the Internet.
 
-- Select **添加仓库** to add an owner/repository or GitHub URL and exact branch. Use the sliders button to edit settings or remove monitoring. Multiple branches of a repository can be tracked separately.
-- **立即验证** requests a fresh fetch and rebuild, even at the same SHA. A single worker handles jobs in rotation. Pausing or removing a branch prevents future jobs and leaves running jobs and caches intact.
-- The dashboard polls every two seconds. It shows the build phase, elapsed time and Lake task counts when available. Select **仅错误** for errors, warnings and nearby lines. Copy visible text or download the latest 128 KiB of output. Switch to **验证历史** for persistent per-attempt logs, diagnostics and proof reports.
+- Select **Add repository** to add an owner/repository or GitHub URL and exact branch. Use the sliders button to edit settings or remove monitoring. Multiple branches of a repository can be tracked separately.
+- **Verify now** requests a fresh fetch and rebuild, even at the same SHA. A single worker handles jobs in rotation. Pausing or removing a branch prevents future jobs and leaves running jobs and caches intact.
+- The dashboard polls every two seconds. It shows the build phase, elapsed time and Lake task counts when available. Select **Errors only** for errors, warnings and nearby lines. Copy visible text or download the latest 128 KiB of output. Switch to **History** for persistent per-attempt logs, diagnostics and proof reports.
 - Compare the displayed SHA to GitHub before relying on the result. An older log may remain visible while another commit waits. The service does not write PR statuses back to GitHub.
 
 ## History and audit
@@ -181,11 +183,13 @@ New audits store up to 4,096 characters of each rendered theorem type when avail
 
 ## Local Codex and REST
 
+New integrations use `/api/v1/`. Read `GET /api/v1/capabilities` for the API version and feature list or fetch the authenticated [OpenAPI document](docs/openapi.json) from `GET /api/v1/openapi.json`. Existing `/api/` routes remain available. The CLI and MCP bridge default to automatic selection. Run `python3 leanharbor_client.py capabilities` after setup to see the result.
+
 Set a separate random `API_TOKEN` of at least 32 characters, expose the service only on a trusted network and register a monitored proof branch. With Python 3.11+ on the client machine, run `python3 leanharbor_client.py setup --desktop` for the desktop app, or omit `--desktop` for Codex CLI. Existing users can replace the script at the same path and restart the app. The updated client accepts both request tickets and run IDs. The prompt verifies connectivity before registering a stdio MCP server. See the [LAN setup and verification loop](docs/CODEX.md) and [API reference](docs/API.md).
 
 ## Upgrade from an older deployment
 
-Preserve your existing project name, volumes, `.env` and secrets. Add the WEB settings below and optionally API_TOKEN and LEANCHECKER, update the files and rebuild all three services with `docker compose up -d --build`. The upgrade converts legacy shallow mirrors to full branch history and starts recording at the current head without backfilling historical runs. On first unlocked start, the existing branch settings seed a registry in the `registry` volume. Manage subsequent branch changes in the dashboard. An empty registry stays empty after restart. Without a password the UI is locked and workers use the saved registry or, if none exists, the original single-branch environment configuration.
+Follow the [backup, upgrade and rollback procedure](docs/OPERATIONS.md#upgrade-and-restore). Version 1.0.0 keeps journal schema 7 from 0.9.0. Upgrade all three services together with the same project name, data volumes and credentials. Existing registries take precedence over the initial repository environment. Check status from the source Compose directory after upgrading.
 
 ```sh
 docker compose exec -T verify python3 /opt/harbor.py status
@@ -204,16 +208,20 @@ Use `.env` for service settings and initial branch defaults. Recreate affected s
 | API_TOKEN | empty | Separate bearer token for Codex, disabled when shorter than 32 characters |
 | LEANCHECKER | auto | Default for branches set to inherit. In the editor choose auto to replay when available, yes to require replay or no to skip it. Compilation and declaration checks still run |
 | WEB_PORT | 8787 | Host TCP port |
-| REPO | optional | GitHub.com owner/repository, without URL or .git |
+| REPO | `OWNER/REPO` | Placeholder for an empty dashboard. Use a GitHub.com owner/repository without a URL or .git for initial monitoring |
 | BRANCH | main | Exact branch name |
 | POLL_SECONDS | 300 | Seconds between fetches, minimum 60 |
+| VERIFY_MODE | inherit | Initial branch mode. See [Verification modes](#verification-modes-and-queue) |
+| QUEUE_POLICY | all | Automatic queue handling. Choose all, latest, hybrid or manual |
+| FAIL_FAST | yes | Under strict verification stop before replay on unfinished declarations |
 | STRICT | yes | Fail on all Lake build warnings, including reported uses of sorry |
-| MATHLIB_CACHE | auto | Run `lake exe cache get` when mathlib is in the manifest and dependency settings change. Use yes to force detection or no to skip |
+| MATHLIB_CACHE | auto | Run `lake exe cache get` when mathlib is in the manifest and dependency settings change. Use yes to skip auto-detection or no to skip the cache command |
 | TARGETS | empty | Space-separated Lake targets. If empty, check for default targets via `lake check-build` |
 | LEAN_NUM_THREADS | 2 | Default Lean worker count for builds and replay |
+| LEANHARBOR_IMAGE_DIGEST | empty | Optional operator-supplied verify image digest for new reports, `sha256:` and 64 lowercase hexadecimal digits |
 | TIMEOUT_SECONDS | 7200 | Combined deadline for Lean and Lake after checkout |
 
-- Idle workers check configuration and mirrors every two seconds. Failed automatic tip builds retry after five minutes, up to three attempts. A leanchecker process exiting with 139 or -11 leaves the run failed and requires a manual retry or another commit. Explicit API requests run once.
+- Idle workers check configuration and mirrors every two seconds. Eligible failed automatic tip jobs retry after five minutes, up to three attempts. Policy failures stop automatic retries. A leanchecker process exiting with 139 or -11 leaves the run failed and requires a manual retry or another commit. Explicit API requests run once.
 - The verifier defaults to 8 GiB RAM and 2 Lean threads. Sync is capped at 512 MiB. CPU quotas are omitted for NAS compatibility. Adjust these in [docker-compose.yml](docker-compose.yml). Check free space before downloading mathlib.
 - Named volumes keep the registry, latest reports, Git, toolchains, dependencies and incremental builds across restarts. Use `docker compose down` to stop and keep volumes. Removing volumes deletes cached data.
 - Only public dependencies are supported. Submodules, Git LFS and monorepo subdirectories need additional setup.
@@ -226,10 +234,15 @@ Before retiring an existing workflow, compare targets and any additional tests o
 
 ## Development
 
-Python 3.11+ and Git are enough for the offline tests. The optional integration test uses Elan with Lean 4.19.0 and exercises correct, unfinished, invalid and repaired proofs. The failed Lean builds in that test are expected.
+Python 3.11+ and Git are enough for the offline tests. The real Lean suite also needs Bash and an installed Lean toolchain. The example below matches the toolchain used in CI. It puts the toolchain binaries first on PATH because synthetic test repositories include older version pins. The suite intentionally exercises failing and repaired proofs.
 
 ```sh
 python3 -m unittest discover -s tests -v
+docker compose config --quiet
+docker compose -f compose.synology.yaml config --quiet
+
+export TEST_AUDIT_TOOLCHAIN=leanprover/lean4:v4.37.1
+elan toolchain install "$TEST_AUDIT_TOOLCHAIN"
+export PATH="$(dirname "$(ELAN_TOOLCHAIN="$TEST_AUDIT_TOOLCHAIN" elan which lean)"):$PATH"
 TEST_LEAN=1 python3 -m unittest discover -s tests -v
-docker compose config -q
 ```

@@ -28,7 +28,7 @@
 </div></header>
 <section id="login" hidden>
  <img src="/harbor.svg" alt="" width="640" height="330">
- <form id="signin"><h1>登录 LeanHarbor <small>v0.9.0</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
+ <form id="signin"><h1>登录 LeanHarbor <small>v1.0.0</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
  <label>管理密码<input name="password" required type="password" placeholder="输入管理密码" autocomplete="current-password"></label>
  <div class="error" role="alert" id="loginError"></div>
  <button class="primary" data-icon="arrow">进入工作台</button></form>
@@ -99,6 +99,7 @@
      <p class="danger" id="updateError" role="alert" hidden></p>
     </div>
     <div class="appLinks">
+     <a id="apiSpec" href="/api/openapi.json" download="leanharbor-v1.json"><b data-icon="download">HTTP API v1</b><span>下载 OpenAPI 规范</span></a>
      <a href="https://github.com/MoeTwT/LeanHarbor" target="_blank" rel="noopener noreferrer"><b data-icon="external">GitHub</b>MoeTwT/LeanHarbor</a>
      <a href="https://hub.docker.com/r/lolipix/leanharbor" target="_blank" rel="noopener noreferrer"><b data-icon="external">Docker Hub</b>lolipix/leanharbor</a>
     </div>

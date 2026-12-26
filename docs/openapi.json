@@ -1,0 +1,2389 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "LeanHarbor verification API",
+    "version": "1.0.0",
+    "description": "Stable bearer API for trusted Lean repositories. Ignore unknown response fields. Timestamps are Unix seconds and duration_ms is in milliseconds."
+  },
+  "servers": [
+    {
+      "url": "/api/v1"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/capabilities": {
+      "get": {
+        "operationId": "getCapabilities",
+        "summary": "Discover supported API features and report schema",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-LeanHarbor-API-Version": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "const": "1"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capabilities"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/internal_error"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "getOpenAPI",
+        "summary": "Download this contract",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-LeanHarbor-API-Version": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "const": "1"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "openapi",
+                    "info",
+                    "paths"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/internal_error"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/state": {
+      "get": {
+        "operationId": "getState",
+        "summary": "Read current projects, resource samples and optional selected log",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{20}$"
+            },
+            "description": "Project ID from projects[].id. Selects the log tail."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-LeanHarbor-API-Version": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "const": "1"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/State"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/internal_error"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/queue": {
+      "get": {
+        "operationId": "getQueue",
+        "summary": "List active and waiting jobs in processing order",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{20}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-LeanHarbor-API-Version": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "const": "1"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Queue"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/internal_error"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/history": {
+      "get": {
+        "operationId": "getHistory",
+        "summary": "List attempts in reverse creation order",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "branch",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "RUNNING",
+                "PASS",
+                "FAIL",
+                "CANCELLED",
+                "INTERRUPTED"
+              ]
+            }
+          },
+          {
+            "name": "sha",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{1,40}$"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-LeanHarbor-API-Version": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "const": "1"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/History"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/internal_error"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/history/{id}": {
+      "get": {
+        "operationId": "getRun",
+        "summary": "Read a specific verification attempt",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "required": true
+          },
+          {
+            "name": "summary",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "0",
+                "1"
+              ]
+            },
+            "description": "Set 1 to omit audit.theorems."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-LeanHarbor-API-Version": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "const": "1"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/internal_error"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/verify": {
+      "post": {
+        "operationId": "verify",
+        "summary": "Request verification of a pushed commit",
+        "description": "This executes trusted repository code. Each accepted POST creates a distinct ticket. Never retry automatically.",
+        "parameters": [],
+        "responses": {
+          "202": {
+            "description": "Enqueued for admission. Poll the ticket and verify the resulting SHA.",
+            "headers": {
+              "X-LeanHarbor-API-Version": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "const": "1"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/payload_too_large"
+          },
+          "415": {
+            "$ref": "#/components/responses/unsupported_media_type"
+          },
+          "500": {
+            "$ref": "#/components/responses/internal_error"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyRequest"
+              },
+              "example": {
+                "repo": "alice/my-proofs",
+                "branch": "main",
+                "sha": "0123456789abcdef0123456789abcdef01234567",
+                "mode": "paper"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/requests/{request}": {
+      "get": {
+        "operationId": "getRequest",
+        "summary": "Poll a ticket without starting a build",
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "required": true
+          },
+          {
+            "in": "header",
+            "name": "X-LeanHarbor-Resolve",
+            "schema": {
+              "type": "string",
+              "const": "run"
+            },
+            "description": "When no ticket matches, allow lookup by run ID. A resolved run has kind=run."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-LeanHarbor-API-Version": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "const": "1"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/internal_error"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/compare": {
+      "get": {
+        "operationId": "compareRuns",
+        "summary": "Compare two distinct declaration audits on the same branch",
+        "parameters": [
+          {
+            "name": "base",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          {
+            "name": "head",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "added",
+                "removed",
+                "changed",
+                "type",
+                "proof",
+                "closed",
+                "reopened",
+                "axioms",
+                "dependencies",
+                "main",
+                "unknown",
+                "unchanged"
+              ]
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-LeanHarbor-API-Version": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "const": "1"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Comparison"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/internal_error"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/theorems": {
+      "get": {
+        "operationId": "getTheorems",
+        "summary": "Browse an audited theorem graph and its blockers",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          {
+            "name": "module",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 4096
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "finished",
+                "unfinished",
+                "direct",
+                "blocked",
+                "main"
+              ]
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "dependencies",
+                "dependents"
+              ]
+            }
+          },
+          {
+            "name": "depth",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 6,
+              "default": 3
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-LeanHarbor-API-Version": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "const": "1"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Theorems"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "500": {
+            "$ref": "#/components/responses/internal_error"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/export/{id}": {
+      "get": {
+        "operationId": "exportRun",
+        "summary": "Export a completed attempt or obtain a scoped badge",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "required": true
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "html",
+                "md",
+                "json",
+                "svg"
+              ],
+              "default": "html"
+            }
+          },
+          {
+            "name": "redacted",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "0",
+                "1"
+              ],
+              "default": "1"
+            },
+            "description": "Only 0 requests private evidence. SVG always displays an aggregate verdict."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-LeanHarbor-API-Version": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "const": "1"
+                }
+              },
+              "X-Content-SHA256": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "X-LeanHarbor-Redacted": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "0",
+                    "1"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Export"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "401": {
+            "$ref": "#/components/responses/unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/not_found"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/internal_error"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "responses": {
+      "invalid_request": {
+        "description": "invalid request",
+        "headers": {
+          "X-LeanHarbor-API-Version": {
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "invalid_request"
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "unauthorized": {
+        "description": "unauthorized",
+        "headers": {
+          "X-LeanHarbor-API-Version": {
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "unauthorized"
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "not_found": {
+        "description": "not found",
+        "headers": {
+          "X-LeanHarbor-API-Version": {
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "not_found"
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "method_not_allowed": {
+        "description": "method not allowed",
+        "headers": {
+          "X-LeanHarbor-API-Version": {
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "method_not_allowed"
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "conflict": {
+        "description": "conflict",
+        "headers": {
+          "X-LeanHarbor-API-Version": {
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "conflict"
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "payload_too_large": {
+        "description": "payload too large",
+        "headers": {
+          "X-LeanHarbor-API-Version": {
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "payload_too_large"
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "unsupported_media_type": {
+        "description": "unsupported media type",
+        "headers": {
+          "X-LeanHarbor-API-Version": {
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "unsupported_media_type"
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "internal_error": {
+        "description": "internal error",
+        "headers": {
+          "X-LeanHarbor-API-Version": {
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "internal_error"
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "unavailable": {
+        "description": "unavailable",
+        "headers": {
+          "X-LeanHarbor-API-Version": {
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "const": "unavailable"
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Capabilities": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "type": "string",
+            "const": "1"
+          },
+          "version": {
+            "type": "string"
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "report_schema": {
+            "type": "string",
+            "const": "leanharbor.report.v1"
+          },
+          "openapi": {
+            "type": "string",
+            "const": "/api/v1/openapi.json"
+          }
+        },
+        "required": [
+          "api_version",
+          "version",
+          "features",
+          "report_schema",
+          "openapi"
+        ]
+      },
+      "VerifyRequest": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "description": "Exact monitored owner/repository."
+          },
+          "branch": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "sha": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{40}$"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "inherit",
+              "quick",
+              "daily",
+              "full",
+              "paper"
+            ]
+          },
+          "targets": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "fail_fast": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "repo",
+          "branch",
+          "sha"
+        ],
+        "additionalProperties": false
+      },
+      "Accepted": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "sha": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          }
+        },
+        "required": [
+          "request",
+          "sha"
+        ]
+      },
+      "Ticket": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "PASS",
+              "FAIL",
+              "ERROR",
+              "INTERRUPTED",
+              "CANCELLED"
+            ]
+          },
+          "sha": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "const": "run"
+          },
+          "request": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        "required": [
+          "sha",
+          "run_id",
+          "state"
+        ]
+      },
+      "Execution": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "reused": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "checkpoints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "resumed_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "replay_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "recovered_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "stage_seconds": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "checkpoint_mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "reuse"
+            ]
+          },
+          "schedule": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "Live": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string"
+          },
+          "sha": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "audit_progress": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "limits": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "execution": {
+            "$ref": "#/components/schemas/Execution"
+          },
+          "dependencies_info": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "sha"
+        ]
+      },
+      "Project": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{20}$"
+          },
+          "state": {
+            "type": "string"
+          },
+          "pending": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "result": {
+            "$ref": "#/components/schemas/Live"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Live"
+          },
+          "schedule": {
+            "type": "object",
+            "properties": {
+              "allowed": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "allowed",
+              "reason"
+            ]
+          },
+          "has_token": {
+            "type": "boolean"
+          },
+          "versions": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "upgrade": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "paused": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "branch",
+          "state",
+          "pending",
+          "result",
+          "source",
+          "schedule",
+          "has_token"
+        ]
+      },
+      "State": {
+        "type": "object",
+        "properties": {
+          "about": {
+            "type": "object",
+            "properties": {
+              "api_version": {
+                "type": "string",
+                "const": "1"
+              },
+              "version": {
+                "type": "string"
+              },
+              "latest": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "checking": {
+                "type": "boolean"
+              },
+              "stale": {
+                "type": "boolean"
+              },
+              "update_available": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "api_version",
+              "version"
+            ]
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Project"
+            }
+          },
+          "now": {
+            "type": "integer"
+          },
+          "metrics": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "verifier_memory": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "log": {
+            "type": "string"
+          },
+          "log_truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "about",
+          "projects",
+          "now",
+          "metrics",
+          "verifier_memory",
+          "log",
+          "log_truncated"
+        ]
+      },
+      "Job": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "integer"
+          },
+          "sha": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "request": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "REQUESTED",
+              "QUEUED",
+              "RUNNING"
+            ]
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "options": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "seq",
+          "sha",
+          "subject",
+          "request",
+          "state",
+          "run_id",
+          "cancel_requested",
+          "options"
+        ]
+      },
+      "Queue": {
+        "type": "object",
+        "properties": {
+          "jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            }
+          }
+        },
+        "required": [
+          "jobs"
+        ]
+      },
+      "Attempt": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "sha": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "RUNNING",
+              "PASS",
+              "FAIL",
+              "CANCELLED",
+              "INTERRUPTED"
+            ]
+          },
+          "request": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "started": {
+            "type": "integer"
+          },
+          "finished": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stage": {
+            "type": "string"
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "failure": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "execution": {
+            "$ref": "#/components/schemas/Execution"
+          },
+          "log_truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "sha",
+          "repo",
+          "branch",
+          "state",
+          "request",
+          "subject",
+          "attempt",
+          "started",
+          "finished",
+          "duration_ms",
+          "stage",
+          "summary",
+          "options",
+          "failure",
+          "execution",
+          "log_truncated"
+        ]
+      },
+      "History": {
+        "type": "object",
+        "properties": {
+          "branches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repo": {
+                  "type": "string"
+                },
+                "branch": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repo",
+                "branch"
+              ]
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Attempt"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "has_audit": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "has_audit"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "branches",
+          "total",
+          "runs"
+        ]
+      },
+      "Audit": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "leanchecker": {
+            "type": "string"
+          },
+          "theorems": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "theorem_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unfinished_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "declarations_complete": {
+            "type": "boolean"
+          },
+          "policy": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "replay": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "Run": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Attempt"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "log": {
+                "type": "string"
+              },
+              "diagnostics": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "audit": {
+                "$ref": "#/components/schemas/Audit"
+              },
+              "dependencies_info": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "limits": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "audit_progress": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "now": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "log",
+              "diagnostics",
+              "audit",
+              "dependencies_info",
+              "limits"
+            ]
+          }
+        ]
+      },
+      "Side": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "sha": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "peak_rss_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "theorem_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unfinished_count": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targets": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "toolchain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "sha",
+          "repo",
+          "branch",
+          "state",
+          "duration_ms",
+          "peak_rss_bytes",
+          "theorem_count",
+          "unfinished_count",
+          "mode",
+          "targets",
+          "toolchain"
+        ]
+      },
+      "Comparison": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "base": {
+            "$ref": "#/components/schemas/Side"
+          },
+          "head": {
+            "$ref": "#/components/schemas/Side"
+          },
+          "counts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "before": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "after": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "type_changed": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "proof_changed": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "is_main": {
+                  "type": "boolean"
+                },
+                "changes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "name",
+                "status",
+                "before",
+                "after",
+                "type_changed",
+                "proof_changed",
+                "is_main",
+                "changes"
+              ]
+            }
+          },
+          "modules": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "declared_axioms": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "total",
+          "offset",
+          "limit",
+          "base",
+          "head",
+          "counts",
+          "warnings",
+          "items",
+          "modules",
+          "declared_axioms"
+        ]
+      },
+      "Theorem": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "module": {
+            "type": "string"
+          },
+          "unfinished": {
+            "type": "boolean"
+          },
+          "direct_sorry": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "dependency_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dependent_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "axioms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "blocked_axioms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "is_main": {
+            "type": "boolean"
+          },
+          "in_main": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "module",
+          "unfinished",
+          "direct_sorry",
+          "dependency_count",
+          "dependent_count",
+          "axioms",
+          "blocked_axioms",
+          "is_main",
+          "in_main"
+        ]
+      },
+      "Theorems": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "sha": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Theorem"
+            }
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "selected": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "tree": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "blocker_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unresolved_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "dependencies",
+              "dependents"
+            ]
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "sha",
+          "repo",
+          "branch",
+          "total",
+          "offset",
+          "limit",
+          "state",
+          "count",
+          "items",
+          "modules",
+          "selected",
+          "tree",
+          "blockers",
+          "blocker_count",
+          "unresolved_count",
+          "direction",
+          "depth"
+        ]
+      },
+      "Export": {
+        "type": "object",
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "report": {
+            "type": "object",
+            "properties": {
+              "schema": {
+                "type": "string",
+                "const": "leanharbor.report.v1"
+              },
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "redacted",
+                  "private"
+                ]
+              },
+              "summary": {
+                "type": "object"
+              },
+              "environment": {
+                "type": "object"
+              },
+              "commands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "schema",
+              "scope",
+              "summary"
+            ]
+          }
+        },
+        "required": [
+          "sha256",
+          "report"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "error"
+        ]
+      }
+    }
+  }
+}

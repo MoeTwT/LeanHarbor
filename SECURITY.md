@@ -27,8 +27,9 @@ dashboard. Rotate the password by editing .env and recreating web.
 The web service writes the registry and reads the mirror and reports. Sync and
 verify mount the registry read-only. The verifier shares one writable work
 volume across projects and can see the source of every monitored branch.
-All monitored private repositories share the same read-only token. Use
-separate deployments for projects that must be isolated from one another.
+Each monitored branch may have its own token. Only branches using the legacy
+fallback share the token file. Use separate deployments for projects that
+must be isolated from one another.
 Removing monitoring retains local data. Restrict access to volumes and backups.
 
 ## API and persistent data
@@ -41,10 +42,15 @@ is disabled by default. Rotate it by updating the web service and client.
 Use HTTPS or a trusted private tunnel. Historical revisions, including merged
 commits, must also be trusted. A force push does not revoke existing jobs.
 
+Treat the bearer as permission to run repository code. The [v1 API](docs/API.md)
+and legacy machine endpoints use the same secret. A token does not grant a
+dashboard session or permission to create or revoke share links. Keep the
+[OpenAPI description](docs/openapi.json) separate from any real credentials.
+
 The services share a writable SQLite journal. The single worker executes code
 with access to that journal. These reports are for trusted development and
 can be modified by build code. Keep the database on a local filesystem with
-working SQLite locks. Back it up while services are stopped. Deleting a project
+working SQLite locks. Follow the [offline backup and restore procedure](docs/OPERATIONS.md#upgrade-and-restore). Deleting a project
 from the dashboard does not erase its stored diagnostics or repository copies.
 
 ## Reports and links

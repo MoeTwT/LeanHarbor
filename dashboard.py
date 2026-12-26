@@ -16,6 +16,7 @@ import threading
 import time
 from urllib.parse import urlsplit, parse_qs
 
+import api_v1
 import audit
 import checks
 import credentials
@@ -474,7 +475,7 @@ def dashboard(selected):
         rows.append(row)
         if worker.ident == selected:
             selected_log, clipped = log_tail(worker.logfile)
-    about = versions.about(MIRROR_ROOT) | {"checking": bool(update_pending(REGISTRY, MIRROR_ROOT))}
+    about = versions.about(MIRROR_ROOT) | {"api_version": api_v1.VERSION, "checking": bool(update_pending(REGISTRY, MIRROR_ROOT))}
     return {"verifier_memory": memory, "projects": rows, "log": selected_log, "log_truncated": clipped, "now": int(time.time()), "metrics": metrics(), "about": about}
 
 
@@ -487,8 +488,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def respond(self, status, data, mime="application/json", cookie=None, *, document=False,
                 filename=None, redacted=False):
+        if self.versioned and status >= 400:
+            data = {"error": data["error"], "code": api_v1.ERRORS[status]}
         body = data if isinstance(data, bytes) else json.dumps(data).encode()
         self.send_response(status)
+        if self.versioned:
+            self.send_header("X-LeanHarbor-API-Version", api_v1.VERSION)
+            if status == 401:
+                self.send_header("WWW-Authenticate", "Bearer")
+            if status == 405:
+                self.send_header("Allow", self.allowed_method)
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -506,7 +515,8 @@ class Handler(BaseHTTPRequestHandler):
         if cookie:
             self.send_header("Set-Cookie", cookie + "; HttpOnly; Path=/; SameSite=Strict")
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def session(self):
         cookie = SimpleCookie(self.headers.get("Cookie", "")).get("lh_session")
@@ -542,6 +552,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
+        if self.versioned:
+            return self.machine(url)
         if url.path.startswith("/s/"):
             match = re.fullmatch(r"/s/([a-zA-Z0-9_-]{43})(/badge\.svg)?", url.path)
             if match and not url.query:
@@ -563,40 +575,45 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(503, {"error": "请在 .env 中设置至少 12 位的 WEB_PASSWORD，然后重新创建 web 容器。"})
             if not self.authenticated():
                 return self.respond(401, {"error": "Authentication required"})
-        params = {key: values[0] for key, values in parse_qs(url.query).items()}
         try:
-            if url.path == "/api/state":
-                result = dashboard(params.get("id", ""))
-            elif url.path == "/api/queue":
-                result = queue_status(params.get("id"))
-            elif url.path.startswith("/api/export/"):
-                return self.export(url.path.removeprefix("/api/export/"), url.query)
-            elif url.path.startswith("/api/shares/"):
-                if self.bearer() or not self.authenticated():
-                    return self.respond(403, {"error": "Dashboard session required"})
-                result = sharing.active(Journal(), url.path.removeprefix("/api/shares/"))
-            elif url.path == "/api/compare":
-                result = compare_page(url.query)
-            elif url.path == "/api/theorems":
-                result = theorem_page(url.query)
-            elif url.path == "/api/history":
-                result = Journal().history(params)
-            elif url.path.startswith("/api/history/"):
-                result = report(url.path.removeprefix("/api/history/"))
-                if params.get("summary") == "1" and result and result.get("audit"):
-                    result["audit"].pop("theorems", None)
-            elif url.path.startswith("/api/requests/"):
-                result = Journal().ticket(url.path.removeprefix("/api/requests/"),
-                                          resolve_run=self.headers.get("X-LeanHarbor-Resolve") == "run")
-            else:
-                result = None
-            if result is None:
-                return self.respond(404, {"error": "Record not found"})
-            self.respond(200, result)
+            params = {key: values[0] for key, values in parse_qs(url.query).items()}
+            self.read_api(url.path, url.query, params)
         except sharing.NotFinished as exc:
             self.respond(409, {"error": str(exc)})
         except ValueError as exc:
             self.respond(400, {"error": str(exc)})
+
+    def read_api(self, path, query, params):
+        if path == "/api/openapi.json":
+            return self.respond(200, api_v1.SPEC.read_bytes(), filename="leanharbor-v1.json")
+        if path == "/api/state":
+            result = dashboard(params.get("id", ""))
+        elif path == "/api/queue":
+            result = queue_status(params.get("id"))
+        elif path.startswith("/api/export/"):
+            return self.export(path.removeprefix("/api/export/"), query)
+        elif path.startswith("/api/shares/"):
+            if self.bearer() or not self.authenticated():
+                return self.respond(403, {"error": "Dashboard session required"})
+            result = sharing.active(Journal(), path.removeprefix("/api/shares/"))
+        elif path == "/api/compare":
+            result = compare_page(query)
+        elif path == "/api/theorems":
+            result = theorem_page(query)
+        elif path == "/api/history":
+            result = Journal().history(params)
+        elif path.startswith("/api/history/"):
+            result = report(path.removeprefix("/api/history/"))
+            if params.get("summary") == "1" and result and result.get("audit"):
+                result["audit"].pop("theorems", None)
+        elif path.startswith("/api/requests/"):
+            result = Journal().ticket(path.removeprefix("/api/requests/"),
+                                      resolve_run=self.headers.get("X-LeanHarbor-Resolve") == "run")
+        else:
+            result = None
+        if result is None:
+            return self.respond(404, {"error": "Record not found"})
+        self.respond(200, result)
 
     def login(self, data):
         now = time.monotonic()
@@ -631,7 +648,64 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(500, {"error": "Could not update verification history"})
         return self.respond(200, result)
 
+    @property
+    def versioned(self):
+        return self.path.startswith(api_v1.PREFIX) or self.path.partition("?")[0] == "/api/v1"
+
+    def machine(self, url):
+        # Never use administrator cookies or dispatch to a session-only POST.
+        if len(API_TOKEN) < 32:
+            return self.respond(503, {"error": "Machine API is disabled"})
+        if len(self.headers.get_all("Authorization", [])) != 1 or not self.bearer():
+            return self.respond(401, {"error": "Bearer token required"})
+        try:
+            route = api_v1.route(url.path)
+            if not route:
+                return self.respond(404, {"error": "Unknown endpoint"})
+            self.allowed_method = "POST" if route == "verify" else "GET"
+            if self.command != self.allowed_method:
+                return self.respond(405, {"error": "Unsupported method"})
+            params = api_v1.parameters(route, url.query)
+            if route == "capabilities":
+                return self.respond(200, api_v1.capabilities())
+            if route != "verify":
+                path = "/api/" + url.path.removeprefix(api_v1.PREFIX)
+                return self.read_api(path, url.query, params)
+            if self.headers.get_content_type() != "application/json":
+                return self.respond(415, {"error": "Expected application/json"})
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+                raise ValueError("A single Content-Length is required")
+            size = int(self.headers["Content-Length"])
+            if size > 65536:
+                return self.respond(413, {"error": "Maximum request size is 65536 bytes"})
+            if size <= 0:
+                raise ValueError("Expected a JSON object")
+            body = self.rfile.read(size)
+            if len(body) != size:
+                raise ValueError("Incomplete request")
+            data = api_v1.verification(body)
+            with LOCK:
+                result = verify_request(data)
+            self.respond(202, result)
+        except sharing.NotFinished as exc:
+            self.respond(409, {"error": str(exc)})
+        except (ValueError, RecursionError) as exc:
+            self.respond(400, {"error": str(exc) or "Invalid request"})
+        except (ConnectionError, TimeoutError):
+            raise
+        except (sqlite3.Error, OSError):
+            self.respond(500, {"error": "Unable to access verification data"})
+
+    def unsupported(self):
+        if self.versioned:
+            return self.machine(urlsplit(self.path))
+        self.send_error(501, "Unsupported method")
+
+    do_HEAD = do_DELETE = do_PATCH = do_PUT = do_OPTIONS = unsupported
+
     def do_POST(self):
+        if self.versioned:
+            return self.machine(urlsplit(self.path))
         api = self.bearer() and self.path == "/api/verify"
         if self.headers.get_content_type() != "application/json" or (
                 not api and self.headers.get("X-LeanHarbor") != "1"):

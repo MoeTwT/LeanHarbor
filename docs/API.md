@@ -1,37 +1,84 @@
-# LeanHarbor v0.9.0 HTTP API
+# LeanHarbor 1.0.0 HTTP API
 
 Set a random `API_TOKEN` in the NAS project and recreate the web container. Use a dedicated secret of at least 32 printable ASCII characters. Send it in the `Authorization: Bearer <token>` header over HTTPS. Use JSON for POST requests. Omitting the token leaves machine access disabled. Do not use a GitHub token. The [Codex client](CODEX.md) handles authentication and SHA validation.
 
+## Stable machine interface
+
+Use `/api/v1` for new integrations. All v1 operations require an API bearer token, even when a browser has a dashboard session. Dashboard controls such as registry edits, queue mutations, baseline management, deadline changes, share management and history deletion remain outside v1. The unversioned `/api/` endpoints remain available for older clients and the dashboard. Session-only and anonymous routes are identified separately below.
+
+Download the [OpenAPI 3.1 contract](openapi.json) from the repository or fetch it with the same token from `GET /api/v1/openapi.json`. An authenticated dashboard can download it from `/api/openapi.json`. The product release, API major and report schema have independent version fields.
+
+Within v1, existing operations, required response fields and their types retain their meanings. Allow additive fields, new operations and new capability names. Treat unfamiliar outcomes as unconfirmed. Support nullable measurements and missing evidence on historical runs. Breaking changes require a new major API path. Every v1 response carries `X-LeanHarbor-API-Version: 1`. Select the version explicitly and never retry a write on another path after an ambiguous response.
+
+For discovery, set `BASE` to the trusted HTTPS origin with no trailing slash and `API_TOKEN` in your environment. The following read-only command requests the capability document.
+
+```bash
+curl --fail-with-body --silent --show-error --max-time 15 \
+  -H "Authorization: Bearer $API_TOKEN" "$BASE/api/v1/capabilities"
+```
+
+```json
+{
+  "api_version": "1",
+  "version": "1.0.0",
+  "features": ["queue", "theorems", "compare", "export", "verify", "resolve_run"],
+  "report_schema": "leanharbor.report.v1",
+  "openapi": "/api/v1/openapi.json"
+}
+```
+
 | Method | Endpoint | Result |
 | --- | --- | --- |
-| GET | `/api/state` | Projects, current source and result, pending counts, timestamp and system counters |
-| GET | `/api/history` | Filtered run summaries in reverse creation order, total count and known repository/branch pairs |
-| GET | `/api/history/{id}` | One attempt, log, diagnostics and audit when available |
-| GET | `/api/compare?base={run_id}&head={run_id}` | Compare two finished audits from one branch |
-| GET | `/api/theorems?id={run_id}` | Search one stored theorem graph and inspect blockers |
-| POST | `/api/verify` | HTTP 202, new request ID and the exact SHA |
-| GET | `/api/requests/{request}` | Current request state, SHA, run ID and any admission error |
+| GET | `/api/v1/capabilities` | Machine API version, release, features and document path |
+| GET | `/api/v1/openapi.json` | OpenAPI 3.1 contract |
+| GET | `/api/v1/queue?id={project_id}` | Active and waiting jobs for one monitored branch, in processing order |
+| GET | `/api/v1/export/{id}` | Completed report or badge, redacted HTML by default |
+| GET | `/api/v1/state` | Projects, current source and result, pending counts, timestamp and system counters |
+| GET | `/api/v1/history` | Filtered run summaries in reverse creation order, total count and known repository/branch pairs |
+| GET | `/api/v1/history/{id}` | One attempt, log, diagnostics and audit when available |
+| GET | `/api/v1/compare?base={run_id}&head={run_id}` | Compare two finished audits from one branch |
+| GET | `/api/v1/theorems?id={run_id}` | Search one stored theorem graph and inspect blockers |
+| POST | `/api/v1/verify` | HTTP 202, new request ID and the exact SHA |
+| GET | `/api/v1/requests/{request}` | Current request state, SHA, run ID and any admission error |
 
-A token cannot add, remove or edit monitored repositories. All holders can read retained logs and trigger checks across **all** configured branches. Restrict access accordingly. Unknown records return 404. Validation errors return 400. Auth failures can return 401, 403 or 503.
+A token cannot add, remove or edit monitored repositories. All holders can read retained logs and trigger checks across **all** configured branches. Restrict access accordingly. Send only documented fields, once each. Use UTF-8 and percent-encode query values. The verification endpoint requires one Content-Length, a JSON object and at most 65,536 bytes. The server rejects chunked request bodies. A historical attempt ID and a verification ticket each use 32 lowercase hexadecimal characters. A project ID uses 20. Use `projects[].id` for queue requests. Its `jobs` array contains the job number `seq`, SHA, state, resolved options, cancellation flag and nullable ticket and run identifiers. A job in `REQUESTED` is waiting for synchronization. The ticket endpoint presents that state as `QUEUED`.
+
+### Error responses
+
+Use the HTTP status and stable `code` field. The `error` text is for people and may change. For example, a lookup of a valid but absent run ID returns HTTP 404 and `{"code":"not_found","error":"Record not found"}`.
+
+| HTTP | Code | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_request` | Invalid input, unknown or repeated field, unmonitored branch or unavailable audit |
+| 401 | `unauthorized` | Bearer credentials missing or rejected |
+| 404 | `not_found` | Unknown route, ticket or record |
+| 405 | `method_not_allowed` | Incorrect HTTP method |
+| 409 | `conflict` | Export requested before completion |
+| 413 | `payload_too_large` | Request exceeds the size limit |
+| 415 | `unsupported_media_type` | Verification requires `application/json` |
+| 500 | `internal_error` | Verification data could not be read or written |
+| 503 | `unavailable` | Machine API disabled |
+
+If discovery alone returns 404, a client may explicitly select the older unversioned API. Authentication or network failures must not trigger a silent downgrade. Restrict retries with backoff to safe reads. If a POST response is lost, inspect the queue and history before deciding whether to submit again.
 
 ## Versions and update checks
 
-`GET /api/state` includes `about` with the bundled `version`, latest GitHub release `latest`, `update_available`, Unix time `checked_at`, `stale` and `checking`. Only use a fresh result when assessing updates. A signed-in dashboard session can post `{}` to `/api/check-updates` with the usual CSRF header. It returns 202 and sync handles the check asynchronously. Repeated lookups within 60 seconds use cached data. API tokens cannot invoke this action.
+`GET /api/v1/state` includes `about` with the bundled `version`, latest GitHub release `latest`, `update_available`, Unix time `checked_at`, `stale` and `checking`. Only use a fresh result when assessing updates. A signed-in dashboard session can post `{}` to `/api/check-updates` with the usual CSRF header. It returns 202 and sync handles the check asynchronously. Repeated lookups within 60 seconds use cached data. API tokens cannot invoke this action.
 
 Each project has `version_policy` (`pinned`, `stable`, `preview`), a branch `versions` comparison and an optional `upgrade` trial. The comparison includes `sha`, `lean`, `mathlib`, `dependencies`, `latest_lean`, `latest_mathlib`, compatible `target`, `status`, `warning`, `checked_at` and `stale`. Dependency entries contain `name`, a recognized release tag `version` and the locked Git revision `rev` where available. The trial is independent of normal verification. Select a project with `?id=PROJECT_ID` to include its trial log tail and diagnostics.
 
-Compare the branch SHA with `result.dependencies_info.sha` for the checkout. `GET /api/history/{id}` returns the run's own `dependencies_info` snapshot. Missing snapshots, including pre-upgrade history, are null.
+Compare the branch SHA with `result.dependencies_info.sha` for the checkout. `GET /api/v1/history/{id}` returns the run's own `dependencies_info` snapshot. Missing snapshots, including pre-upgrade history, are null.
 
 ## Choose an identifier
 
-- To inspect a build, send `result.run_id` from a project in `/api/state` or `runs[].id` from `/api/history` to `GET /api/history/{id}`. Automatic runs have `request: null`.
-- To track an explicit verification, use the `request` ticket returned by `POST /api/verify`. Fields named `request` in `/api/state` mark project configuration changes and cannot be used as tickets.
+- To inspect a build, send `result.run_id` from a project in `/api/v1/state` or `runs[].id` from `/api/v1/history` to `GET /api/v1/history/{id}`. Automatic runs have `request: null`.
+- To track an explicit verification, use the `request` ticket returned by `POST /api/v1/verify`. Fields named `request` in `/api/v1/state` mark project configuration changes and cannot be used as tickets.
 
-By default the HTTP endpoints keep these identifiers separate. The v0.5.1 MCP and CLI client accepts a run ID in the `request` argument. It sends `X-LeanHarbor-Resolve: run` on the first ambiguous request. If there is no matching ticket, v0.5.1 returns a matching run summary with `kind: "run"` so the client can follow the history record without a 404. With older servers it falls back to history on an initial 404. For explicit runs it verifies the linked ticket, run ID and SHA. This works with v0.5.0 NAS servers. Unknown IDs still return 404 and polling never submits a build.
+By default ticket lookups only resolve tickets. With `X-LeanHarbor-Resolve: run`, an ID that does not match a ticket may resolve to an attempt. Such a response includes `kind: "run"`, `run_id`, `sha`, `state` and nullable `request`. Polling never submits a build.
 
 ## Request an exact revision
 
-Submit the following JSON to `/api/verify`, using the exact monitored repository and branch plus a full 40-hex SHA that has already been pushed.
+Submit the following JSON to `/api/v1/verify`, using the exact monitored repository and branch plus a full 40-hex SHA that has already been pushed.
 
 ```json
 {
@@ -41,17 +88,23 @@ Submit the following JSON to `/api/verify`, using the exact monitored repository
 }
 ```
 
+The optional `mode` is `inherit`, `quick`, `daily`, `full` or `paper`. Pass `targets` as a single string of Lake targets up to 512 characters and `fail_fast` as a JSON boolean. Omitted options inherit the branch configuration. A successful POST returns HTTP 202 and a ticket, for example
+
+```json
+{"request":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha":"0123456789abcdef0123456789abcdef01234567"}
+```
+
 Each POST creates a fresh request, so retain the returned `request` and poll it instead of repeating POST. The sync worker fetches the configured branch and verifies reachability before admitting a revision. Unmonitored and paused branches are rejected. Invalid or unreachable revisions never start a build.
 
-Poll `/api/requests/{request}` every few seconds with a deadline. `QUEUED` includes waiting for Git. `RUNNING` has a `run_id`. Terminal states are `PASS`, `FAIL`, `ERROR` and `INTERRUPTED`. A request rejected before checkout has an error and no report. Only accept PASS when the returned SHA matches the requested SHA and the run report matches both the SHA and request ID. HTTP 202 alone means accepted for processing.
+Poll `/api/v1/requests/{request}` every few seconds with a deadline. `QUEUED` includes waiting for Git. `RUNNING` has a `run_id`. Terminal states are `PASS`, `FAIL`, `ERROR`, `CANCELLED` and `INTERRUPTED`. A request rejected before checkout has an error and no report. Only accept PASS when the returned SHA matches the requested SHA and the run report matches both the SHA and request ID. HTTP 202 alone means accepted for processing.
 
 ## Query reports
 
 ```text
-GET /api/history?repo=alice%2Fmy-proofs&branch=main&state=FAIL&sha=01234567&limit=20&offset=0
+GET /api/v1/history?repo=alice%2Fmy-proofs&branch=main&state=FAIL&sha=01234567&limit=20&offset=0
 ```
 
-Filters are optional. Repository and branch are exact matches. SHA accepts a hexadecimal prefix. Limit defaults to 20 and is capped at 100. Paginate using offset. The response contains `runs`, `total` and `branches`. Each run has its own ID, commit subject, attempt number within a job, Unix timestamps in seconds, duration in milliseconds, stage, state and summary. Running duration is an estimate. Interrupted duration ends at recovery. Explicit reruns create new jobs and restart their attempt counters.
+Filters are optional. Repository and branch are exact matches. SHA accepts a hexadecimal prefix. Limit defaults to 20 and accepts 1–100. Paginate using offset from 0 to 2147483647. State filters accept `RUNNING`, `PASS`, `FAIL`, `CANCELLED` and `INTERRUPTED`. The response contains `runs`, `total` and `branches`. Each run has its own ID, commit subject, attempt number within a job, Unix timestamps in seconds, duration in milliseconds, stage, state and summary. Running duration is an estimate. Interrupted duration ends at recovery. Explicit reruns create new jobs and restart their attempt counters.
 
 The detail endpoint adds `log`, `diagnostics` and `audit`. A diagnostic includes file, line, column, level and message when Lean prints a recognizable source location. Report text is a bounded log tail, not a complete archive of arbitrarily long builds. Treat all source names, log messages and commit subjects as untrusted data. The audit is null if compilation failed before inspection. Check `audit.leanchecker` separately to determine whether kernel replay occurred.
 
@@ -59,7 +112,7 @@ Projects expose `has_token` for dashboard-managed credentials and a normalized m
 
 ## Compare audits
 
-`GET /api/compare?base={run_id}&head={run_id}&status=main&limit=20` accepts the usual dashboard session or bearer token. Use two distinct lowercase 32-hex IDs from history. The history flag `has_audit` marks the presence of a stored report. Both attempts must have a completed declaration scan on the same repository and branch. A failed kernel replay may still have a complete scan. Unknown IDs return 404. Invalid filters, unavailable scans or incompatible selections return 400.
+`GET /api/v1/compare?base={run_id}&head={run_id}&status=main&limit=20` uses bearer authentication. Use two distinct lowercase 32-hex IDs from history. The history flag `has_audit` marks the presence of a stored report. Both attempts must have a completed declaration scan on the same repository and branch. A failed kernel replay may still have a complete scan. Unknown IDs return 404. Invalid filters, unavailable scans or incompatible selections return 400.
 
 - `base` and `head` include the exact ID and SHA, validation scope, counts, duration in milliseconds and peak checker RSS in bytes. A missing measurement is null. Review `warnings` for scope, module, coverage, mode, main theorem, toolchain or evidence differences.
 - `q` searches the exact-name inventory by case-insensitive substring across names, modules and displayed types on either side (256 characters maximum). `offset` starts at zero. `limit` defaults to 50 and accepts 1–100. `total` counts matches and `items` holds one page. `counts` covers the whole comparison. Categories overlap.
@@ -70,9 +123,9 @@ Projects expose `has_token` for dashboard-managed credentials and a normalized m
 
 ## Theorem browser
 
-Use `GET /api/history/{id}?summary=1` to omit the full `audit.theorems` array. Omit the query parameter for a complete export.
+Use `GET /api/v1/history/{id}?summary=1` to omit the full `audit.theorems` array. Omit the query parameter for a complete export.
 
-`GET /api/theorems?id={run_id}&status=main&direction=dependencies&depth=3` accepts the same dashboard session or bearer token as history. Supply a 32-character lowercase hexadecimal run ID. Unknown runs return 404. Missing declaration audits, invalid queries and unknown selected names return 400.
+`GET /api/v1/theorems?id={run_id}&status=main&direction=dependencies&depth=3` uses bearer authentication. Supply a 32-character lowercase hexadecimal run ID. Unknown runs return 404. Missing declaration audits, invalid queries and unknown selected names return 400.
 
 - `q` searches names, available type text and axiom names case-insensitively (256 characters). `module` is an exact match. `status` accepts `all`, `finished` (no known sorry dependency), `unfinished`, `direct`, `blocked` (axiom policy) or `main` (main theorems and their dependencies).
 - `offset` starts at 0. `limit` is 1–100, default 50. `count` covers the entire audit and `total` counts matches. `items` contains one page. `name` selects an exact theorem independently of filters, defaulting to the first page item. Check `id` and `sha` before using results.
@@ -81,7 +134,7 @@ Use `GET /api/history/{id}?summary=1` to omit the full `audit.theorems` array. O
 
 ## Live settings and progress
 
-In `/api/state` each project's `leanchecker` is `inherit`, `auto`, `yes` or `no`. The verifier records the resolved mode in `result.leanchecker` and `audit.leanchecker_mode` when available. Read `audit.leanchecker` for the actual replay outcome. A failed replay process records `audit.leanchecker_exit_code`. Exit codes 139 and -11 suggest a segmentation fault and do not trigger an automatic retry.
+In `/api/v1/state` each project's `leanchecker` is `inherit`, `auto`, `yes` or `no`. The verifier records the resolved mode in `result.leanchecker` and `audit.leanchecker_mode` when available. Read `audit.leanchecker` for the actual replay outcome. A failed replay process records `audit.leanchecker_exit_code`. Exit codes 139 and -11 suggest a segmentation fault and do not trigger an automatic retry.
 
 During toolchain or cache setup, `result.download` may contain the following progress data. It clears when the stage changes. Older records can omit it.
 
@@ -93,7 +146,7 @@ During toolchain or cache setup, `result.download` may contain the following pro
 
 The verifier publishes a container memory snapshot every two seconds. Both live dashboard readings use the same snapshot per state response. Samples older than eight seconds are unavailable. Live replay exposes `memory_sampled_at` separately from the checker CPU/RSS timestamp `sampled_at`. Completed reports retain the original checker samples.
 
-For a running check, use `projects[].result.audit_progress` from `/api/state` or `audit_progress` from `/api/history/{id}`. The latter only attaches telemetry matching the current run and stage. Both responses include server time in `now`. The final `audit` remains separate. Clients should tolerate absent or null snapshots.
+For a running check, use `projects[].result.audit_progress` from `/api/v1/state` or `audit_progress` from `/api/v1/history/{id}`. The latter only attaches telemetry matching the current run and stage. Both responses include server time in `now`. The final `audit` remains separate. Clients should tolerate absent or null snapshots.
 
 - Stage `audit` includes phases `starting`, `loading`, `indexing`, `theorems` and `writing`. Stages `replay` and `strict` have matching phase names. Use `replay_status` on the result and `audit.leanchecker` on the final report. A checker that never ran can have status `not_run`.
 - In the theorem phase, `current` and `total` count theorems and `unfinished` counts incomplete proofs encountered so far. `speed` is the average in theorems per second and `eta` estimates seconds remaining in that phase. Missing values are null. A heartbeat cannot establish that Lean itself has advanced.
@@ -113,7 +166,7 @@ For a running check, use `projects[].result.audit_progress` from `/api/state` or
 
 `budget_seconds` is the time allowed at the start of replay. `deadline` identifies the binding limit (`replay` or `total`). The completed report lists up to 20 unreported project modules in `unseen_sample`. Old logs with complete announcements can supply counts on read.
 
-## History cleanup
+## Dashboard-only history cleanup
 
 Dashboard sessions can preview all completed records matching the current filters across all pages. A confirmation token is bound to the session, filters and exact set of completed runs. The action removes historical logs, reports, resource settings and dependency snapshots for those attempts. Running and queued jobs, retry scheduling, branch settings, the latest workspace status and logs, and build caches are preserved. SQLite can reuse freed space internally. API tokens cannot clear history.
 
@@ -127,7 +180,7 @@ Read `result.execution` in state or `execution` on a history row or report. Olde
 
 ## Offline reports and badges
 
-`GET /api/export/{run_id}?format=json&redacted=1` accepts a dashboard session or API token. Use a 32-character lowercase history ID. Supported formats are `html` (default), `md`, `json` and `svg`. Redaction defaults to `1`. Set `0` explicitly for private data. SVG always contains an aggregate verdict. Unknown IDs return 404, unfinished attempts 409 and invalid query parameters 400. Successful responses are UTF-8 attachments. Verify `X-Content-SHA256` against the file bytes and check `X-LeanHarbor-Redacted` against the requested scope.
+`GET /api/v1/export/{id}?format=json&redacted=1` requires the API bearer token. Use a 32-character lowercase history ID. Supported formats are `html` (default), `md`, `json` and `svg`. Redaction defaults to `1`. Set `0` explicitly for private data. SVG always contains an aggregate verdict. Unknown IDs return 404, unfinished attempts 409 and invalid query parameters 400. Successful responses are UTF-8 attachments. Verify `X-Content-SHA256` against the file bytes and check `X-LeanHarbor-Redacted` against the requested scope.
 
 JSON contains `report` with schema `leanharbor.report.v1` and `sha256` over that object serialized in Python with `json.dumps(report, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')`. HTML and Markdown include the same scope-specific digest. This checks consistency, not authorship. The private report uses evidence captured during the attempt. Check `environment.manifest_status` before reproducing. Values are `complete`, `missing`, `invalid`, `oversize`, `redacted` and `unrecorded`. A reused replay carries the original run ID. The redacted object contains only schema, scope and summary.
 

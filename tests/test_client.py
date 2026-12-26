@@ -80,6 +80,8 @@ class TestClient(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {
             "LEANHARBOR_URL": f"http://127.0.0.1:{self.api.server_port}",
             "LEANHARBOR_TOKEN": TOKEN,
+            # Existing fixtures assert exact unversioned calls and ordering.
+            "LEANHARBOR_API_VERSION": "legacy",
         }))
         self.addCleanup(self.api.server_close)
         self.addCleanup(self.api.shutdown)
@@ -91,6 +93,68 @@ class TestClient(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stderr)
         self.assertNotIn(TOKEN, result.stdout + result.stderr)
         return result
+
+    def test_discovery_and_v1_routing(self):
+        os.environ.pop("LEANHARBOR_API_VERSION")
+        info = dict(api_version="1", version="1.0.0", features=["history", "verify"])
+        self.api.replies["/api/v1/capabilities"] = info
+        self.api.replies.update({name.replace("/api/", "/api/v1/"): reply
+                                 for name, reply in self.api.replies.items() if not name.startswith("/api/v1/")})
+        client = Client()
+        self.assertEqual(client.capabilities(), info | {"client_version": "1.0.0"})
+        self.assertEqual(client.verify("example/lean", "main", SHA, wait=3)["state"], "PASS")
+        self.assertEqual([call[:2] for call in self.api.calls], [
+            ("GET", "/api/v1/capabilities"), ("POST", "/api/v1/verify"),
+            ("GET", "/api/v1/requests/job1"), ("GET", "/api/v1/history/run1")])
+        msg = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name="leanharbor_capabilities"))
+        result = json.loads(self.cli("mcp", payload=json.dumps(msg)).stdout)["result"]
+        self.assertFalse(result["isError"])
+        self.assertEqual(json.loads(result["content"][0]["text"]), client.capabilities())
+        self.assertEqual(json.loads(self.cli("capabilities").stdout), client.capabilities())
+
+    def test_auto_legacy_fallback_and_prefix_pins(self):
+        os.environ["LEANHARBOR_API_VERSION"] = "auto"
+        self.api.replies["/api/state"]["about"] = {"version": "0.9.0"}
+        client = Client()
+        self.assertEqual(client.capabilities(), dict(client_version="1.0.0", api_version="legacy",
+                                                     version="0.9.0", features=None))
+        client.verify("example/lean", "main", SHA)
+        self.assertEqual([call[:2] for call in self.api.calls], [
+            ("GET", "/api/v1/capabilities"), ("GET", "/api/state"), ("POST", "/api/verify")])
+        self.api.calls.clear()
+        os.environ["LEANHARBOR_API_VERSION"] = "1"
+        with self.assertRaisesRegex(ClientError, "404"):
+            Client().verify("example/lean", "main", SHA)
+        self.assertEqual([call[:2] for call in self.api.calls], [("POST", "/api/v1/verify")])
+        with self.assertRaisesRegex(ClientError, "404"):
+            Client().capabilities()
+        os.environ["LEANHARBOR_API_VERSION"] = "unknown"
+        with self.assertRaisesRegex(ClientError, "LEANHARBOR_API_VERSION"):
+            Client()
+
+    def test_discovery_failures_do_not_submit_or_downgrade(self):
+        os.environ["LEANHARBOR_API_VERSION"] = "auto"
+        route = "/api/v1/capabilities"
+        for reply in ((401, b'{}', {}), (500, b'{}', {}), (200, b'not json', {}),
+                      dict(api_version="2", version="2.0.0", features=[]),
+                      dict(api_version="1", version="1.0.0", features="malformed")):
+            self.api.replies[route] = reply
+            with self.assertRaises(ClientError):
+                Client().verify("example/lean", "main", SHA)
+        self.assertEqual([call[:2] for call in self.api.calls], [("GET", route)] * 5)
+        self.api.calls.clear()
+        self.api.replies[route] = dict(api_version="1", version="1.0.0", features=[])
+        with self.assertRaisesRegex(ClientError, "404"):
+            Client().verify("example/lean", "main", SHA)
+        self.assertEqual([call[:2] for call in self.api.calls], [("GET", route), ("POST", "/api/v1/verify")])
+
+    def test_page_bounds_match_the_v1_api(self):
+        for tool, fields in (("history", {}), ("theorems", {"id": "a"*32}),
+                             ("compare", {"base": "a"*32, "head": "b"*32})):
+            for offset in (-1, 2**31, True):
+                with self.subTest(tool=tool, offset=offset), self.assertRaisesRegex(ClientError, "offset"):
+                    execute(tool, dict(fields, offset=offset), mcp=True)
+        self.assertEqual(self.api.calls, [])
 
     def test_desktop_without_cli(self):
         from leanharbor_client import main
@@ -429,7 +493,7 @@ class TestClient(unittest.TestCase):
 
     def test_about_mcp_and_older_server(self):
         old = json.loads(self.cli("about").stdout)
-        self.assertEqual(old["client_version"], "0.9.0")
+        self.assertEqual(old["client_version"], "1.0.0")
         self.assertIsNone(old["version"])
         self.assertIsNone(old["update_available"])
         about = {"version": "0.5.4", "latest": "0.5.3", "update_available": False,
@@ -439,7 +503,7 @@ class TestClient(unittest.TestCase):
                    "params": {"name": "leanharbor_about"}}
         response = json.loads(self.cli("mcp", payload=json.dumps(message) + "\n").stdout)["result"]
         self.assertFalse(response["isError"])
-        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "0.9.0"})
+        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "1.0.0"})
         self.assertEqual(self.api.calls, [("GET", "/api/state", {}, None)] * 2)
 
     def test_versions_filters_and_selected_trial_over_mcp(self):
@@ -591,9 +655,10 @@ class TestClient(unittest.TestCase):
         replies = [json.loads(line) for line in self.cli("mcp", payload=wire).stdout.splitlines()]
         self.assertEqual([x["id"] for x in replies], [1, 2, 3, 4, 5])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.9.0")
+        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "1.0.0")
         tools = {t["name"]: t for t in replies[1]["result"]["tools"]}
-        self.assertEqual(len(tools), 11)
+        self.assertEqual(len(tools), 12)
+        self.assertTrue(tools["leanharbor_capabilities"]["annotations"]["readOnlyHint"])
         export = tools["leanharbor_export"]
         self.assertTrue(export["annotations"]["readOnlyHint"])
         self.assertFalse(export["annotations"]["openWorldHint"])
@@ -638,7 +703,7 @@ class TestClientDashboard(unittest.TestCase):
         self.enterContext(patch.object(dashboard, "REGISTRY", root / "projects.json"))
         self.enterContext(patch.object(dashboard, "API_TOKEN", TOKEN))
         env = {"REPO": "Test/Proofs", "BRANCH": "main", "REPORT_ROOT": str(root),
-               "JOURNAL_ROOT": str(root), "LEANHARBOR_TOKEN": TOKEN,
+               "JOURNAL_ROOT": str(root), "LEANHARBOR_TOKEN": TOKEN, "LEANHARBOR_API_VERSION": "auto",
                "LEANHARBOR_URL": f"http://127.0.0.1:{server.server_port}",
                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{repo.as_uri()}.insteadOf",
                "GIT_CONFIG_VALUE_0": "https://github.com/Test/Proofs.git",
@@ -651,7 +716,13 @@ class TestClientDashboard(unittest.TestCase):
         dashboard.save([project])
         worker = Harbor(env | {"REQUEST": project["request"]}, root / "mirror", root)
         client = Client()
+        self.assertEqual(client.capabilities()["api_version"], "1")
+        self.assertIn("export", client.capabilities()["features"])
         self.assertEqual(client.projects()[0]["repo"], env["REPO"])
+        self.assertEqual(client.history(offset=2**31-1)["runs"], [])
+        self.assertEqual(client.queue(worker.ident), {"jobs": []})
+        with patch.dict(os.environ, {"LEANHARBOR_API_VERSION": "legacy"}):
+            self.assertEqual(Client().projects()[0]["repo"], env["REPO"])
         ticket = client.verify(env["REPO"], env["BRANCH"], earlier)["request"]
         self.assertEqual(client.request(ticket)["state"], "QUEUED")
         worker.sync_once()

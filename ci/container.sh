@@ -30,6 +30,11 @@ for i in range(30):
             raise
         time.sleep(.3)
 assert state["about"]["version"] == sys.argv[1]
+caps = json.loads(get("/api/v1/capabilities"))
+assert caps["version"] == sys.argv[1] and caps["api_version"] == "1"
+assert json.loads(get(caps["openapi"]))["info"]["version"] == sys.argv[1]
+assert json.loads(get("/api/v1/state"))["about"]["api_version"] == "1"
+assert "verify" in caps["features"]
 assert state["projects"][0]["checkpoint_mode"] == "off"
 assert state["projects"][0]["schedule"]["allowed"]
 from zoneinfo import ZoneInfo

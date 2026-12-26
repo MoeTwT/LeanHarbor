@@ -57,6 +57,7 @@ const labels = {
   '相关历史日志和报告也会删除。此操作无法撤销。':'This also deletes the associated historical logs and reports. This action cannot be undone.',
   '正在运行和排队的任务不受影响。工作台的最新状态、日志和缓存会保留。':'Running and queued jobs will continue. The dashboard keeps the latest status, logs and caches.',
   '重新预览':'Preview again', '确认删除':'Delete records',
+  '下载 OpenAPI 规范':'Download OpenAPI spec',
   '关于':'About', '关于 LeanHarbor':'About LeanHarbor',
   '版本与依赖':'Versions and dependencies', '仓库版本与依赖':'Repository versions and dependencies',
   '自托管的 Lean 4 验证服务。自动跟踪 GitHub 分支，构建项目并审计证明。':'Self-hosted Lean 4 verification. Track GitHub branches, build projects and audit proofs automatically.',
