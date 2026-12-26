@@ -309,3 +309,17 @@ class TestHarbor(unittest.TestCase):
                 self.push(proof)
                 self.h.verify_once()
                 self.assertEqual(self.h.status()["state"], state)
+
+    @unittest.skipUnless(os.getenv("TEST_LEAN") == "1", "requires local Lean and Lake")
+    def test_real_failure_report_at_original_commit(self):
+        sha = self.push("by\n  have h : 0 < 1 := by decide\n  skip")
+        self.h.verify_once()
+        run_id = self.h.run_id
+        self.push("rfl")
+        report = self.h.journal.detail(run_id)
+        self.assertEqual(report["failure"]["kind"], "lean_error", report["log"])
+        item = next(d for d in report["diagnostics"] if d["level"] == "error")
+        self.assertIn("h : 0 < 1", item["context"])
+        self.assertEqual(item["goals"], ["1 + 1 = 2"])
+        self.assertEqual(item["source_url"],
+                         f"https://github.com/example/proofs/blob/{sha}/Mini.lean#L{item['line']}")

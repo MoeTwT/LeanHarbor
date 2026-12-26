@@ -11,3 +11,5 @@
 !transfer.py
 !replay_stats.py
 !versions.py
+!lean_diagnostics.py
+!failure.py

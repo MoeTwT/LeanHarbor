@@ -38,7 +38,7 @@ class QueueTest(unittest.TestCase):
         self.assertIsNone(self.journal.detail("old")["options"])
         self.assertEqual(self.journal.claim(self.worker, "B")[1], "B")
         with self.journal.db() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
 
     def test_request_priority_moves_before_sync_and_restart(self):
         self.publish("AB")

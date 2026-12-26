@@ -377,6 +377,7 @@ function renderVersions(p,now) {
     '<p>'+tr('独立环境试跑，不影响锁定版本的验证结果。','This isolated trial does not affect verification of pinned versions.')+'</p>'+
     (u.summary?'<p>'+esc(localizeError(u.summary))+'</p>':'')+diagnosticMarkup(u.diagnostics||[]);
   const log=$('trialLog');
+  $('trialLogNotice').hidden=!u.log_truncated;
   log.hidden=!u.log;
   if(log.textContent!==(u.log||'')) {
     const follow=log.scrollTop+log.clientHeight>=log.scrollHeight-4;
@@ -500,6 +501,12 @@ function renderDetail(p,data) {
     const marker=phase==='complete'?icon('check'):phase==='failed'?icon('close'):phase==='skipped'?'–':i+1;
     return '<div class="'+phase+'"><span>'+marker+'</span>'+name+'</div>';
   }).join('');
+  $('liveLogNotice').hidden=!data.log_truncated;
+  $('workspaceFailure').hidden=r.state!=='FAIL' || !r.run_id;
+  if(!$('workspaceFailure').hidden) {
+    $('failureInfo').innerHTML=failureMarkup(r,short(r.sha));
+    $('openDiagnostics').dataset.run=r.run_id;
+  }
   const previous=data.log && !relevant ? tr('上一轮验证日志 · ','Previous run · ')+short(r.sha)+' · '+(names[r.state]||'')+'\n' : '';
   raw=((s.message?'ERROR  '+s.message+'\n\n':'')+previous+data.log).replace(/\x1b(?:\[[0-9;?]*[a-zA-Z]|\(B)/g,'').replace(/\r\n?/g,'\n');
   const progress=[...raw.slice(Math.max(0,raw.lastIndexOf('\n$ '))).matchAll(/\[(\d+)\/(\d+)\]/g)].pop();
@@ -517,12 +524,17 @@ function renderLogs() {
 function logMarkup(raw,only) {
   const lines=raw.split('\n');
   const isError=t=>/(\berror\b|\bfail(ed|ure)?\b|^✖|fatal:|\bexception\b)/i.test(t);
-  const isWarning=t=>/warning:|sorry|^⚠/i.test(t);
-  let context=-1;
-  const content=lines.map((line,i)=>{
+  const isWarning=t=>/warning(?:\([^()]*\))?:|sorry|^⚠/i.test(t);
+  // Keep every case, local hypothesis and goal up to the next Lean/Lake record.
+  const boundary=/^(?:\$ |→ |[✔✖⚠ℹ⠁-⣿]|\[\d+\/\d+\]|\[(?:Audit|Replay|Limits|Quick|Run|Transfer|Cache|Strict|Check)\]|(?:PASS|FAIL|CANCELLED|INTERRUPTED)\b|Audit: |Build completed|Building \S+ \(|Some required targets logged failures:|(?:error|warning|info|trace)(?:\([^()]*\))?:|\S.*\.lean:\d+:\d+:)/i;
+  let include=false;
+  const content=lines.map(line=>{
     const kind=isError(line)?'bad':isWarning(line)?'warn':/^(PASS|✔|Build completed)/.test(line)?'good':line.startsWith('$')?'cmd':'';
-    if(kind==='bad'||kind==='warn') context=i+6;
-    if(only&&i>context) return '';
+    if(only) {
+      if(boundary.test(line)) include=false;
+      if(kind==='bad'||kind==='warn') include=true;
+      if(!include) return '';
+    }
     return '<span class="'+kind+'">'+esc(line)+'</span>\n';
   }).join('');
   return content.trim()?content:only?tr('当前日志没有错误或警告','No errors or warnings in this log'):tr('等待验证日志…','Waiting for logs…');
@@ -943,7 +955,7 @@ async function getJSON(path) {
 function runRow(r) {
   const subject=r.subject||tr('无提交说明','No commit message');
   const scope=scopeText(r.options);
-  const summary=localizeError(r.summary);
+  const summary=[failureTitle(r.failure),localizeError(r.summary)].filter(Boolean).join(' · ');
   const cause=r.state==='FAIL' && summary ? '<small class="cause" title="'+esc(summary)+'">'+esc(summary)+'</small>':'';
   return '<button class="runGrid historyRow" data-run="'+esc(r.id)+'">'+badge(r)+
     '<span class="runRepo"><b>'+esc(r.repo)+'</b><small>'+icon('branch')+esc(r.branch)+'</small></span>'+
@@ -1097,21 +1109,123 @@ function showSection(active) {
   }
 }
 function historicalLog() {
+  $('historyLogNotice').hidden=!detailRun?.log_truncated;
   const text=String(detailRun?.log||'').replace(/\x1b(?:\[[0-9;?]*[a-zA-Z]|\(B)/g,'').replace(/\r\n?/g,'\n');
   if(text) $('historyLogs').innerHTML=logMarkup(text,pressed($('historicalErrors')));
   else $('historyLogs').textContent=detailRun?.state==='RUNNING'?tr('等待验证日志…','Waiting for logs…'):tr('本次验证未记录日志。','No log was recorded for this run.');
 }
-function diagnosticMarkup(items) {
-  return items.map(d=>
-    '<article class="issue"><b class="'+(d.level==='warning'?'warning':'danger')+'">'+esc(d.level)+'</b> '+
-    '<code>'+esc(d.file)+':'+esc(d.line)+':'+esc(d.column)+'</code><pre>'+esc(d.message)+'</pre></article>').join('');
+const failureTitles={
+  timeout:tr('验证超时','Verification timed out'),
+  oom:tr('容器内存不足','Out of memory in the container'),
+  segfault:tr('进程崩溃 · 疑似段错误','Process crash · possible segmentation fault'),
+  killed:tr('进程被终止','Process killed'),
+  crash:tr('进程崩溃','Process crashed'),
+  lean_error:tr('Lean 编译错误','Lean compilation error'),
+  unfinished:tr('存在未完成的证明或定义','Unfinished proof or definition'),
+  replay_rejected:tr('内核拒绝声明','Kernel rejected a declaration'),
+  replay_incomplete:tr('内核复检未完成','Kernel replay incomplete'),
+  strict:tr('严格检查未通过','Strict checks failed'),
+  setup:tr('环境准备失败','Setup failed'),
+  custom:tr('自定义验证失败','Custom check failed'),
+  other:tr('验证失败 · 原因未确定','Verification failed · cause unknown')
+};
+function failureTitle(f) {
+  if(!f) return '';
+  if(f.kind==='timeout' && f.deadline==='replay') return tr('内核复检超时','Kernel replay timed out');
+  if(f.kind==='timeout' && f.deadline==='total') return tr('已用完验证总时限','Total verification time limit reached');
+  return Object.hasOwn(failureTitles,f.kind)?failureTitles[f.kind]:failureTitles.other;
+}
+function failureMarkup(run,sha) {
+  const f=run.failure||{}, stage=f.stage||run.stage;
+  const evidence=[sha,checkProgress(stage)?tr('自定义验证 ','Custom check ')+checkProgress(stage):stages.find(([k])=>k===stage)?.[1]||stage];
+  if(Number.isInteger(f.exit_code)) evidence.push(tr('退出码 ','Exit ')+f.exit_code);
+  if(f.signal) evidence.push(f.signal_inferred?tr('疑似 ','possible ')+f.signal:f.signal);
+  if(f.oom_kill_delta>0) evidence.push('cgroup oom_kill +'+f.oom_kill_delta);
+  const message={
+    oom:tr('命令执行期间，容器发生了 OOM 终止事件。计数器不能确定被终止的进程。','The container recorded an OOM kill during this command. The counter does not identify the victim.'),
+    killed:tr('无法仅凭退出状态确定终止原因，请核对宿主机日志。','The exit status alone cannot explain the kill. Check the host logs.'),
+    segfault:tr('退出状态与段错误相符，具体原因需结合崩溃日志判断。','The status suggests a segmentation fault. Check the crash log to determine the cause.'),
+    replay_incomplete:tr('复检未完成，无法据此判定证明有误。','An incomplete replay cannot establish that the proof is invalid.')
+  }[f.kind];
+  return '<div class="failureSummary"><strong>'+icon('fail')+esc(failureTitle(f))+'</strong>'+
+    '<small>'+esc(evidence.filter(Boolean).join(' · '))+'</small>'+
+    (message?'<p>'+esc(message)+'</p>':'')+'</div>';
+}
+const truncatedLabel=tr('这条诊断已截断。','This diagnostic was truncated.');
+function issueLocation(d) {
+  return d.file+':'+d.line+':'+d.column;
+}
+function issueText(d,run) {
+  return [run.repo+' @ '+run.sha,issueLocation(d)+': '+d.level+': '+d.message,d.context,
+    d.truncated?truncatedLabel:''].filter(Boolean).join('\n');
+}
+function diagnosticMarkup(items,run) {
+  const groups=new Map();
+  items.forEach((d,index)=>{
+    if(!groups.has(d.file)) groups.set(d.file,[]);
+    groups.get(d.file).push({d,index});
+  });
+  const labels={error:tr('错误','Error'),warning:tr('警告','Warning'),info:tr('信息','Info')};
+  const files=[...groups].sort((a,b)=>Number(b[1].some(x=>x.d.level==='error'))-Number(a[1].some(x=>x.d.level==='error')));
+  return files.map(([file,issues])=>{
+    const heading='<h3>'+esc(file)+' <small>'+issues.length+'</small></h3>';
+    const cards=issues.map(({d,index})=>{
+      const path=issueLocation(d), location='<code>'+esc(path)+'</code>';
+      const link=run && d.source_url?.startsWith('https://github.com/'+run.repo+'/blob/'+run.sha+'/');
+      const source=link?'<a class="issueSource" href="'+esc(d.source_url)+'" target="_blank" rel="noopener noreferrer" title="'+tr('在 GitHub 查看此提交','View this commit on GitHub')+'">'+location+icon('external')+'</a>':location;
+      const copy=run?'<button class="plain copyIssue" data-issue="'+index+'" aria-label="'+esc(tr('复制诊断 ','Copy diagnostic ')+path)+'">'+icon('copy')+tr('复制诊断','Copy diagnostic')+'</button>':'';
+      const context=d.context?'<pre class="issueContext" tabindex="0">'+d.context.split('\n').map(line=>
+        /^\s*⊢/.test(line)?'<span class="issueGoal">'+esc(line)+'</span>':esc(line)).join('\n')+'</pre>':'';
+      const goals=d.goals?.length;
+      const count=goals?'<small>'+goals+tr(' 个证明目标',goals===1?' goal':' goals')+'</small>':'';
+      return '<article class="issue"><div class="issueHead"><b class="'+(d.level==='warning'?'warning':d.level==='info'?'info':'danger')+'">'+esc(labels[d.level]||d.level)+'</b>'+source+count+copy+'</div>'+
+        '<pre class="issueMessage">'+esc(d.message)+'</pre>'+context+
+        (d.truncated?'<p class="issueTruncated warning">'+truncatedLabel+'</p>':'')+'</article>';
+    }).join('');
+    return '<div class="issueGroup">'+heading+cards+'</div>';
+  }).join('');
 }
 function renderDiagnostics(run) {
   const items=run.diagnostics||[];
   $('diagnosticsTab').textContent=tr('问题定位','Diagnostics')+(items.length?' · '+items.length:'');
-  $('diagnosticsSection').innerHTML=diagnosticMarkup(items)
+  const content=diagnosticMarkup(items,run)
     || '<p class="message">'+esc(localizeError(run.summary)||tr('没有定位到具体源码行，可查看本次验证日志。','No source line identified. See the log for details.'))+'</p>';
+  const panel=$('diagnosticsSection');
+  if(panel._renderedIssues!==content) {
+    panel.innerHTML=content;
+    panel._renderedIssues=content;
+  }
 }
+$('diagnosticsSection').onclick=async event=>{
+  const button=event.target.closest('.copyIssue');
+  const item=button && detailRun?.diagnostics?.[button.dataset.issue];
+  if(!item) return;
+  const text=issueText(item,detailRun);
+  const feedback=document.createElement('span');
+  feedback.className='issueFeedback';
+  feedback.setAttribute('role','status');
+  button.closest('.issue').querySelector('.issueFeedback')?.remove();
+  button.closest('.issue').append(feedback);
+  try {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // The LAN dashboard can run on HTTP, without the async Clipboard API.
+      const field=document.createElement('textarea');
+      field.className='copyField';
+      field.readOnly=true; field.value=text;
+      $('runDetail').append(field);
+      try {
+        field.select();
+        if(!document.execCommand('copy')) throw Error();
+      } finally { field.remove(); button.focus({preventScroll:true}); }
+    }
+    feedback.textContent=tr('已复制提交、位置和诊断内容','Copied commit, source location and diagnostic');
+  } catch {
+    feedback.textContent=tr('复制失败，请手动选择诊断内容。','Copy failed. Select the diagnostic text manually.');
+  }
+  setTimeout(()=>feedback.remove(),3000);
+};
 function checksReport(checks) {
   if(!Array.isArray(checks) || !checks.length) return '';
   const passed=checks.filter(c=>c.state==='PASS').length;
@@ -1193,6 +1307,8 @@ function renderRun(run) {
     '<div class="shaLine"><span>'+icon('branch')+esc(run.branch)+'</span><code>'+esc(run.sha)+'</code></div>'+
     '<div class="timeLine"><span>'+tr('开始','Started')+' '+localTime(run.started)+'</span><span>'+tr('结束','Finished')+' '+localTime(run.finished)+'</span>'+
     '<span>'+tr('耗时','Duration')+' '+duration(run.duration_ms)+'</span><span>'+esc(attemptLabel(run.attempt))+'</span><span>'+esc(stage)+'</span>'+(scope?'<span class="modeScope">'+esc(scope)+'</span>':'')+'</div>';
+  $('runFailure').hidden=!run.failure || run.state!=='FAIL';
+  if(!$('runFailure').hidden) $('runFailure').innerHTML=failureMarkup(run);
   $('exportReport').disabled=false;
   $('runBody').hidden=false;
   historicalLog();
@@ -1222,20 +1338,23 @@ function downloadReport(data,extension,type) {
   link.href=url; link.download=detailRun.repo.replace('/','-')+'-'+short(detailRun.sha)+'-'+detailRun.id+'.'+extension;
   link.click(); setTimeout(()=>URL.revokeObjectURL(url),2000);
 }
-$('meta').onclick=$('historyList').onclick=e=>{
+$('openDiagnostics').onclick=$('meta').onclick=$('historyList').onclick=e=>{
   const button=e.target.closest('[data-run]');
   if(!button) return;
   $('runTitle').textContent=tr('读取验证记录…','Loading run…');
   $('runMeta').textContent='';
+  $('runFailure').hidden=true;
   $('runAuditProgress').hidden=true;
   $('runBody').hidden=true; $('runError').hidden=true;
   $('diagnosticsTab').textContent=tr('问题定位','Diagnostics');
   $('exportReport').disabled=true; toggle($('historicalErrors'),false);
-  showSection('log'); $('runDetail').showModal(); loadRun(button.dataset.run);
+  showSection(button.id==='openDiagnostics'?'diagnostics':'log');
+  $('runDetail').showModal(); $('runDetail').scrollTop=0; loadRun(button.dataset.run);
 };
 $('closeDetail').onclick=()=>$('runDetail').close();
 $('runDetail').onclose=()=>{
   clearTimeout(detailTimer); detailSeq++; detailRun=null;
+  delete $('diagnosticsSection')._renderedIssues;
   for(const id of ['runTitle','runMeta','historyLogs','diagnosticsSection','auditSection']) $(id).textContent='';
 };
 $('exportReport').onclick=()=>downloadReport(JSON.stringify(detailRun,null,2),'json','application/json');

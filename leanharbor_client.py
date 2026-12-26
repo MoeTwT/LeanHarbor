@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Required, TypedDict
 from urllib.parse import urlencode, urlsplit
 
-CLIENT_VERSION = "0.6.0"
+CLIENT_VERSION = "0.6.1"
 
 
 class ClientError(Exception):
@@ -279,14 +279,16 @@ class Client:
                                  "dependencies_info": dependency_snapshot(result.get("dependencies_info"))}
             if isinstance(trial, dict):
                 upgrade = {k: trial.get(k) for k in (
-                    "sha", "target", "state", "stage", "started", "finished")}
+                    "sha", "target", "state", "stage", "started", "finished", "failure")}
                 upgrade["summary"] = (trial.get("summary") or "")[:1024]
                 if id:
                     # /state's top-level log belongs to the regular run.
-                    upgrade["log"] = (trial.get("log") or "")[-8192:]
+                    trial_log = trial.get("log") or ""
+                    upgrade["log"] = trial_log[-8192:]
+                    upgrade["log_truncated"] = bool(trial.get("log_truncated") or len(trial_log) > 8192)
                     upgrade["diagnostics"] = [
                         {k: v[:1024] if isinstance(v, str) else v for k, v in item.items()
-                         if k in ("file", "line", "column", "level", "message")}
+                         if k in ("file", "line", "column", "level", "message", "context")}
                         for item in (trial.get("diagnostics") or [])[:40] if isinstance(item, dict)]
                 row["upgrade"] = upgrade
             rows.append(row)
@@ -308,8 +310,15 @@ class Client:
             raise ClientError("Report ID mismatch")
         if full:
             return report
-        report["log"] = (report.get("log") or "")[-8192:]
-        report["diagnostics"] = (report.get("diagnostics") or [])[:40]
+        log = report.get("log") or ""
+        report["log"] = log[-8192:]
+        if len(log) > 8192:
+            report["log_truncated"] = True
+        items = report.get("diagnostics") or []
+        if len(items) > 40:
+            report["diagnostics_truncated"] = True
+            items = sorted(items, key=lambda item: item.get("level") != "error")[:40]
+        report["diagnostics"] = items
         if report.get("audit"):
             report["audit"] = {k: v for k, v in report["audit"].items()
                                if k not in ("theorems", "modules")}

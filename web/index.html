@@ -28,7 +28,7 @@
 </div></header>
 <section id="login" hidden>
  <img src="/harbor.svg" alt="" width="640" height="330">
- <form id="signin"><h1>登录 LeanHarbor <small>v0.6.0</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
+ <form id="signin"><h1>登录 LeanHarbor <small>v0.6.1</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
  <label>管理密码<input name="password" required type="password" placeholder="输入管理密码" autocomplete="current-password"></label>
  <div class="error" role="alert" id="loginError"></div>
  <button class="primary" data-icon="arrow">进入工作台</button></form>
@@ -61,6 +61,10 @@
     <p id="transferInfo"></p>
     <p id="transferWarning" role="status" hidden>长时间未更新，请检查网络和验证日志。</p>
    </div>
+   <div id="workspaceFailure" class="failurePanel" hidden>
+    <div id="failureInfo"></div>
+    <button id="openDiagnostics" class="outline" aria-haspopup="dialog" data-icon="search">问题定位</button>
+   </div>
    <div class="logbar"><h2>验证日志</h2><span id="duration"></span>
     <div class="logtools">
      <button class="plain" id="errors" aria-pressed="false" data-icon="filter">仅错误</button>
@@ -69,6 +73,7 @@
      <button class="plain" id="download" title="下载日志" aria-label="下载日志" data-icon="download"></button>
     </div>
    </div>
+   <p class="logNotice" id="liveLogNotice" hidden>当前只显示日志末尾，下载也仅包含这部分。</p>
    <div id="terminal" role="region" aria-label="实时验证日志" tabindex="0"><pre id="logs"></pre></div>
    <div class="foot"><span id="logsha"></span><button class="plain" id="pause"></button></div>
   </section>
@@ -108,6 +113,7 @@
     <details id="dependencies" class="dependencies" hidden><summary>依赖清单</summary><div></div></details>
     <section id="trial" hidden>
      <div id="trialInfo"></div>
+     <p class="logNotice" id="trialLogNotice" hidden>试跑日志只显示末尾部分。</p>
      <pre id="trialLog" tabindex="0" aria-label="试跑日志"></pre>
     </section>
     </div>
@@ -176,6 +182,7 @@
    </div>
   </div>
   <div id="runMeta"></div>
+  <div id="runFailure" class="failurePanel" hidden></div>
   <details id="runDependencies" class="dependencies" hidden><summary>依赖清单</summary><div></div></details>
   <div id="runAuditProgress" class="auditProgress" hidden></div>
   <div class="tabBar">
@@ -191,6 +198,7 @@
     <button id="historicalErrors" aria-pressed="false" class="plain" data-icon="filter">仅错误</button>
     <button id="saveLog" class="plain" data-icon="download">下载日志</button>
    </div>
+   <p class="logNotice" id="historyLogNotice" hidden>日志开头已截断，下载仅包含保留的内容。</p>
    <pre id="historyLogs" tabindex="0"></pre>
   </section>
   <section id="diagnosticsSection" hidden></section>

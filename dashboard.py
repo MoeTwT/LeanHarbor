@@ -18,9 +18,11 @@ from urllib.parse import urlsplit, parse_qs
 import audit
 import checks
 import credentials
+import failure
 import versions
 from harbor import record, valid_duration, LIMIT_RANGES, MIRROR_ROOT, REGISTRY, from_project, projects, read, update_pending
-from journal import Journal, diagnostics
+from journal import Journal, merge_diagnostics, source_links
+from lean_diagnostics import diagnostics
 
 STATIC = Path(__file__).with_name("web")
 PASSWORD = os.getenv("WEB_PASSWORD", "")
@@ -149,14 +151,14 @@ def update(action, data):
     return {"id": entry["id"]}
 
 
-def tail(path):
+def log_tail(path, limit=MAX_LOG):
     try:
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
             size = f.seek(0, 2)
-            f.seek(max(0, size - MAX_LOG))
-            return f.read(MAX_LOG).decode(errors="replace")
+            f.seek(max(0, size - limit))
+            return f.read(limit).decode(errors="replace"), size > limit
     except OSError:
-        return ""
+        return "", False
 
 
 _last_cpu = None
@@ -242,15 +244,20 @@ def report(run_id):
     result = Journal().detail(run_id)
     if result:
         audit.enrich_replay(result)
+        if not result.get("failure"):
+            result["failure"] = failure.legacy_replay(result)
     if result and result["state"] == "RUNNING":
         worker = from_project(result)
         result["now"] = int(time.time())
         live = read(worker.result)
         if live.get("run_id") == run_id:
-            log = tail(worker.logfile)
+            log, clipped = log_tail(worker.logfile, 2 * 1024 * 1024 + 16384)
             if read(worker.result).get("run_id") == run_id:
                 result["log"] = log
-                result["diagnostics"] = diagnostics(log)
+                result["log_truncated"] |= clipped
+                prior = next(iter(result["diagnostics"]), None)
+                items = merge_diagnostics(log, prior, worker.work)
+                result["diagnostics"] = source_links(items, result["repo"], result["sha"])
                 if live.get("state") == "RUNNING" and live.get("stage") == result["stage"]:
                     result["audit_progress"] = live.get("audit_progress")
                     result["replay_status"] = live.get("replay_status")
@@ -305,7 +312,7 @@ def verifier_memory():
 
 def dashboard(selected):
     rows = []
-    selected_log = ""
+    selected_log, clipped = "", False
     memory = verifier_memory()
     for project in projects(REGISTRY):
         worker = from_project(project)
@@ -320,15 +327,18 @@ def dashboard(selected):
         trial = read(worker.upgrade_path)
         row["upgrade"] = trial if trial["state"] != "WAIT" else None
         if row["upgrade"] and worker.ident == selected:
-            text = tail(worker.upgrade_path.with_suffix(".log"))[-16384:]
+            text, trial_clipped = log_tail(worker.upgrade_path.with_suffix(".log"), 16384)
             current = read(worker.upgrade_path)
             if all(current.get(k) == trial.get(k) for k in ("sha", "target", "started", "request")):
-                trial.update(log=text, diagnostics=diagnostics(text)[:40])
+                items = diagnostics(text)
+                if len(items) > 40:
+                    items.sort(key=lambda d: d["level"] != "error")
+                trial.update(log=text, log_truncated=trial_clipped, diagnostics=items[:40])
         rows.append(row)
         if worker.ident == selected:
-            selected_log = tail(worker.logfile)
+            selected_log, clipped = log_tail(worker.logfile)
     about = versions.about(MIRROR_ROOT) | {"checking": bool(update_pending(REGISTRY, MIRROR_ROOT))}
-    return {"verifier_memory": memory, "projects": rows, "log": selected_log, "now": int(time.time()), "metrics": metrics(), "about": about}
+    return {"verifier_memory": memory, "projects": rows, "log": selected_log, "log_truncated": clipped, "now": int(time.time()), "metrics": metrics(), "about": about}
 
 
 class Handler(BaseHTTPRequestHandler):

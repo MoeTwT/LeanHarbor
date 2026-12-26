@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 0.6.0](CHANGELOG.md)
+[Version 0.6.1](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -14,9 +14,17 @@ After checkout, use **Adjust time limits** for the active verification. Quick ad
 
 Use the appearance menu next to the language button to follow your system or choose Light or Dark. The preference is saved in this browser.
 
+## Diagnose a failed check
+
+Open **Diagnostics** from a failed run or its history entry. Messages are grouped by file with hypotheses and highlighted `⊢` goals. Copy a diagnostic with the repository, commit and location, or open that line at the exact SHA on GitHub. External paths and package directories are excluded. Check copied text for private content before sharing.
+
+Reports distinguish compilation errors, unfinished declarations, timeouts, suspected crashes, incomplete replay and explicit kernel rejection. Exit 139 suggests a segmentation fault. An OOM label requires both SIGKILL or exit 137 and a positive local cgroup `oom_kill` delta during the command. The counter cannot identify the victim process.
+
+The workspace displays the last 128 KiB. Log rotation preserves the first source-located error separately. Parsing prioritizes errors and normally retains up to 200 diagnostics, 256 Ki characters total and 32 Ki characters of context per message. Older reports can recover only information still present in their logs and replay metadata.
+
 ## Verification modes and queue
 
-**Upgrade from 0.5.9.** Wait for active runs to finish. Stop all three services and back up the volumes. Keep the existing project and volumes, then upgrade web, sync and verify together. Startup migrates the journal to SQLite schema v4. Historical runs retain their original data without mode information.
+**Upgrade from 0.5.9 or 0.6.0.** Wait for active runs to finish. Stop all three services and back up the volumes. Keep the existing project and volumes, then upgrade web, sync and verify together. Startup migrates the journal to SQLite schema v5. Runs before 0.6.0 have no mode information.
 
 Use **Verify now** to queue the displayed commit, even during a run. Override the mode, Lake targets or early stopping for this job only. Unspecified values follow branch settings at claim time. Each target set uses a separate build cache and can consume additional disk space.
 

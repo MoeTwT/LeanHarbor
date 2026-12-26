@@ -22,9 +22,11 @@ import time
 import audit
 import checks
 import credentials
+import failure
 import versions
 from replay_stats import container_memory
 from journal import Journal
+from lean_diagnostics import diagnostics as parse_lean_log
 from transfer import Transfer
 
 
@@ -253,6 +255,8 @@ class Harbor:
         if self.checker not in ("auto", "yes", "no"):
             raise ValueError("Expected LEANCHECKER=auto|yes|no")
         self.run_id = None
+        self.failure = None
+        self.first_error = None
         self.dependencies_info = None
         self.upgrade_path = reports / f"{ident}.upgrade.json"
         self.upgrade_target = None
@@ -410,8 +414,17 @@ class Harbor:
             return
         # Bound each repository's current log even for verbose builds.
         if self.logfile.stat().st_size > 2 * 1024 * 1024:
-            tail = self.logfile.read_bytes()[-1024 * 1024:]
-            self.logfile.write_bytes(tail)
+            raw = self.logfile.read_bytes()
+            offset = len(raw) - 1024 * 1024
+            if self.run_id and not self.upgrade_target and not self.first_error:
+                # Only archive a header that is about to leave the retained window.
+                # Parse the entire log so a context crossing the cut stays intact.
+                first = next((d for d in parse_lean_log(raw.decode(errors="replace"))
+                              if d["level"] == "error"), None)
+                if first and first not in parse_lean_log(raw[offset:].decode(errors="replace")):
+                    self.first_error = first
+                self.journal.rotate_log(self.run_id, self.first_error)
+            self.logfile.write_bytes(raw[offset:])
         with self.logfile.open("a") as out:
             out.write(text)
         print(text, end="", flush=True)
@@ -431,7 +444,7 @@ class Harbor:
                started=self.started, attempt=self.attempts, options=self.job_options,
                leanchecker=self.job_options["leanchecker"], download=download,
                audit_progress=audit_progress, replay_status=self.replay_status, limits=self.limits,
-               timing=self.timing)
+               timing=self.timing, failure=self.failure if state == "FAIL" else None)
 
     def capture_versions(self, sha):
         self.dependencies_info = versions.inspect_work(self.work) | {"sha": sha}
@@ -477,7 +490,9 @@ class Harbor:
                 checks.validate_script(self.work, cmd)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError("Build deadline exceeded")
+                exc = TimeoutError("Build deadline exceeded")
+                self.failure = failure.classify(step, exc, deadline="total")
+                raise exc
             meter = None
             if step in ("toolchain", "cache"):
                 meter = Transfer(step, lambda data: self.progress(step, download=data))
@@ -525,9 +540,37 @@ class Harbor:
                 return previous if rejected else effective
 
             live = adjust if self.timing and not self.upgrade_target else None
+
+            def invoke(budget, threads):
+                # Capture evidence here, before run_audit turns exceptions into text.
+                before = failure.oom_counter()
+                replay_output = ""
+                rejected = False
+
+                def observe(text):
+                    nonlocal rejected, replay_output
+                    self.append(text)
+                    if not rejected:
+                        data = replay_output + text
+                        rejected = bool(failure.REJECTION.search(data))
+                        replay_output = data[-4096:]
+
+                try:
+                    return run(*cmd, cwd=self.work, timeout=budget,
+                               output=observe if step == "replay" else self.append,
+                               transfer=meter, threads=threads, live_deadline=live)
+                except (sp.SubprocessError, OSError) as exc:
+                    delta = failure.oom_delta(before, failure.oom_counter())
+                    has_error = False
+                    if step == "build":
+                        has_error = bool(self.first_error) or any(
+                            d["level"] == "error" for d in parse_lean_log(self.logfile.read_text(errors="replace")))
+                    self.failure = failure.classify(step, exc, delta=delta, deadline=bound,
+                                                    lean_error=has_error, rejected=rejected)
+                    raise
+
             if step != "replay":
-                return run(*cmd, cwd=self.work, timeout=remaining, output=self.append,
-                           transfer=meter, threads=self.limits["lean_num_threads"], live_deadline=live)
+                return invoke(remaining, self.limits["lean_num_threads"])
 
             replay_start = time.monotonic()
             threads = self.limits["replay_threads"]
@@ -541,7 +584,7 @@ class Harbor:
             self.append(f"[Replay] Lean threads {threads or 'auto'} | budget {budget:.1f}s ({bound})\n")
             code, timed_out = None, False
             try:
-                run(*cmd, cwd=self.work, timeout=budget, output=self.append, transfer=meter, threads=threads, live_deadline=live)
+                invoke(budget, threads)
                 code = 0
             except sp.TimeoutExpired:
                 timed_out = True
@@ -644,11 +687,12 @@ class Harbor:
             return False
         self.run_id, self.last, self.attempts = job
         sha = self.last
-        self.audit = None
+        self.audit = self.failure = None
         self.dependencies_info = None
         self.replay_status = None
         self.started = int(time.time())
         clock = time.monotonic()
+        self.first_error = None
         self.logfile.write_text(f"→ {self.repo}  {self.branch}  {sha}\n")
         self.stage("checkout")
         log("START", self.repo, self.branch, sha, "attempt", self.attempts)
@@ -673,15 +717,19 @@ class Harbor:
         except Exception as exc:
             state, summary = "FAIL", str(exc)
             step = read(self.result).get("stage", "checkout")
+            if self.failure is None:
+                self.failure = failure.classify(step, exc, audit=self.audit)
         else:
             state, summary, step = "PASS", "", "done"
         finally:
+            run_root = self.work
             self.work = original_work
         self.append(f"\n{state}  {summary or sha}\n")
         self.journal.stage(self.run_id, step)
         elapsed = round((time.monotonic() - clock) * 1000)
         final = self.journal.finish(self.run_id, state, elapsed, self.logfile.read_text(errors="replace"),
-                                    self.audit, summary)
+                                    self.audit, summary, failure=self.failure,
+                                    first_error=self.first_error, work_root=run_root)
         if final != state:
             self.append("\nCANCELLED  Cancelled by user\n")
         self.progress(step, final)
@@ -712,7 +760,8 @@ class Harbor:
         trial.last = sha
         trial.limits = self.default_limits.copy()
         trial.timing = None
-        trial.run_id = trial.audit = trial.replay_status = trial.dependencies_info = None
+        trial.run_id = trial.audit = trial.replay_status = trial.dependencies_info = trial.failure = None
+        trial.first_error = None
         trial.started = int(time.time())
         trial.logfile.write_text(f"Trial {sha} → {target}\n")
         trial.stage("checkout")
@@ -723,12 +772,14 @@ class Harbor:
         except Exception as exc:
             state, summary = "FAIL", str(exc)[:500]
             stage = read(trial.result).get("stage", "checkout")
+            if trial.failure is None:
+                trial.failure = failure.classify(stage, exc, audit=trial.audit)
         else:
             state, summary, stage = "PASS", "", "done"
         trial.append(f"\nTrial {state} {summary}\n")
         record(trial.result, state, sha, request=self.request, target=target, stage=stage,
                started=trial.started, finished=int(time.time()), summary=summary,
-               dependencies_info=trial.dependencies_info)
+               dependencies_info=trial.dependencies_info, failure=trial.failure if state == "FAIL" else None)
         return True
 
     def status(self):

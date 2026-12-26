@@ -1,5 +1,12 @@
 # LeanHarbor milestones
 
+## 0.6.1
+
+- Group Lean diagnostics by file, preserve hypotheses and goals, copy an issue with its SHA and open the matching GitHub source line. Error filtering follows diagnostic boundaries.
+- Distinguish compiler errors, unfinished proofs, timeouts, crashes, interrupted replay, explicit kernel rejection and observed OOM events. Record the evidence in history, JSON and MCP reports.
+- Retain the first located error across log rotation, label truncated output, and recover older context from retained logs where possible.
+- Back up volumes and upgrade web, sync and verify together between runs. SQLite schema v5 adds failure evidence and truncation metadata.
+
 ## 0.6.0
 
 - Select a per-branch or one-off verification mode and Lake targets. Quick builds, daily audits, required strict replay and clean paper runs record their actual scope. Strict audits stop before replay on unfinished proofs by default.

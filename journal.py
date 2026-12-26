@@ -10,6 +10,8 @@ import sqlite3
 import time
 import zlib
 
+from lean_diagnostics import diagnostics, github_source_url
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tips (
@@ -35,33 +37,37 @@ CREATE TABLE IF NOT EXISTS run_limits (run_id TEXT PRIMARY KEY, settings TEXT NO
 CREATE TABLE IF NOT EXISTS run_dependencies (run_id TEXT PRIMARY KEY, snapshot TEXT NOT NULL);
 """
 FIELDS = ("id,repo,branch,sha,subject,request,attempt,state,started,finished,"
-          "duration_ms,stage,summary,options")
+          "duration_ms,stage,summary,options,failure,log_truncated")
 # Manual requests normally precede automatic commits. Explicit moves transfer
 # ordering keys rather than changing seq (which is also a sync ticket ID).
 # Shift positive SQLite rowids into the nonpositive range for manual tickets.
 ORDER = f"COALESCE(position,CASE WHEN request IS NULL THEN seq ELSE seq-{2**63 - 1} END)"
 DEFAULT_OPTIONS = {"mode": "inherit", "targets": "", "fail_fast": True}
 
-DIAGNOSTIC = re.compile(
-    r"^(?:(error|warning|info):\s*)?(?:\./)*(.+?\.lean):(\d+):(\d+):\s*"
-    r"(?:(error|warning|info):\s*)?(.*)$", re.I)
-ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+def merge_diagnostics(text, first_error=None, work_root=None):
+    items = diagnostics(text)
+    if first_error and first_error not in items:
+        items.insert(0, first_error)
+    if work_root:
+        for item in items:
+            item["file"] = item["file"].removeprefix(str(work_root) + "/")
+    return items
 
 
-def diagnostics(text):
-    items = []
-    for line in ANSI.sub("", text).splitlines():
-        match = DIAGNOSTIC.match(line)
-        if match:
-            level, path, row, column, inner, message = match.groups()
-            items.append(dict(file=path, line=int(row), column=int(column),
-                              level=(level or inner or "error").lower(), message=message))
+def source_links(items, repo, sha):
+    for item in items:
+        url = github_source_url(repo, sha, item["file"], item["line"])
+        if url:
+            item["source_url"] = url
     return items
 
 
 def timed(row):
     result = dict(row)
     result["options"] = json.loads(result["options"]) if result["options"] else None
+    result["failure"] = json.loads(result["failure"]) if result["failure"] else None
+    result["log_truncated"] = bool(result["log_truncated"])
     if result["finished"] is None:
         result["duration_ms"] = max(0, int((time.time() - result["started"]) * 1000))
     return result
@@ -77,20 +83,20 @@ class Journal:
         conn = sqlite3.connect(self.path, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 4:
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 5:
                 # Web, sync and verify may start simultaneously. Serialize DDL and
                 # inspect columns inside the lock, including restored v1 journals.
                 conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
                 for table, additions in (
                     ("jobs", {"options": "TEXT", "position": "INTEGER",
                               "cancel_requested": "INTEGER NOT NULL DEFAULT 0"}),
-                    ("runs", {"options": "TEXT"}),
+                    ("runs", {"options": "TEXT", "failure": "TEXT", "log_truncated": "INTEGER DEFAULT 0"}),
                 ):
                     columns = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
                     for name, spec in additions.items():
                         if name not in columns:
                             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {spec}")
-                conn.execute("PRAGMA user_version=4")
+                conn.execute("PRAGMA user_version=5")
                 conn.commit()
             if write:
                 conn.execute("BEGIN IMMEDIATE")
@@ -242,7 +248,7 @@ class Journal:
             cancelled = {row[0] for row in db.execute(
                 "SELECT run_id FROM jobs WHERE state='RUNNING' AND cancel_requested=1")}
             if reports:
-                for row in db.execute("SELECT id,project FROM runs WHERE state='RUNNING'"):
+                for row in db.execute("SELECT id,project,diagnostics FROM runs WHERE state='RUNNING'"):
                     # Recover the last available lines if they still belong to this run.
                     if not re.fullmatch("[0-9a-f]{20}", row["project"]):
                         continue
@@ -259,8 +265,10 @@ class Journal:
                         text = base.with_suffix(".log").read_text(errors="replace")
                     except (OSError, ValueError):
                         continue
+                    first = next(iter(json.loads(row["diagnostics"] or "[]")), None)
+                    details = merge_diagnostics(text, first)
                     db.execute("UPDATE runs SET log=?,diagnostics=? WHERE id=?",
-                               (zlib.compress(text.encode()), json.dumps(diagnostics(text)), row["id"]))
+                               (zlib.compress(text.encode()), json.dumps(details), row["id"]))
             db.executemany("""UPDATE runs SET state='CANCELLED',finished=?,duration_ms=max(0,?-started)*1000,
                                summary='Cancelled by user' WHERE id=? AND state='RUNNING'""",
                             [(now, now, rid) for rid in cancelled])
@@ -311,12 +319,20 @@ class Journal:
         with self.db(True) as db:
             db.execute("UPDATE runs SET stage=? WHERE id=?", (stage, run_id))
 
-    def finish(self, run_id, state, elapsed, text, audit, summary):
+    def rotate_log(self, run_id, first_error):
+        # Persist before discarding bytes, so verifier recovery retains the first error too.
+        with self.db(True) as db:
+            db.execute("""UPDATE runs SET log_truncated=1, diagnostics=?
+                          WHERE id=? AND state='RUNNING'""",
+                       (json.dumps([first_error] if first_error else []), run_id))
+
+    def finish(self, run_id, state, elapsed, text, audit, summary, *, failure=None,
+               first_error=None, work_root=None):
         log = zlib.compress(text.encode())
         report = zlib.compress(json.dumps(audit, ensure_ascii=False).encode()) if audit else None
-        details = diagnostics(text)
+        details = merge_diagnostics(text, first_error, work_root)
         first = next((d for d in details if d["level"] == "error"), None)
-        if state == "FAIL" and first:
+        if state == "FAIL" and first and (not failure or failure["kind"] == "lean_error"):
             summary = "{file}:{line}:{column} {message}".format(**first)
         with self.db(True) as db:
             # A cancellation accepted while the worker was finalizing wins.
@@ -325,9 +341,9 @@ class Journal:
                 state, summary = "CANCELLED", "Cancelled by user"
                 log = zlib.compress((text + "\nCANCELLED  Cancelled by user\n").encode())
             db.execute("""UPDATE runs SET state=?,finished=?,duration_ms=?,log=?,audit=?,
-                          diagnostics=?,summary=? WHERE id=?""",
+                          diagnostics=?,summary=?,failure=? WHERE id=?""",
                        (state, int(time.time()), elapsed, log, report, json.dumps(details),
-                        summary[:500], run_id))
+                        summary[:500], json.dumps(failure) if state == "FAIL" and failure else None, run_id))
             # A checker crash is terminal for this job. A manual retry creates a new job.
             crashed = (audit or {}).get("leanchecker_exit_code") in (139, -11)
             db.execute("UPDATE jobs SET state=?,due=? WHERE run_id=?",
@@ -410,9 +426,14 @@ class Journal:
                 return None
             limits = db.execute("SELECT settings FROM run_limits WHERE run_id=?", (run_id,)).fetchone()
             deps = db.execute("SELECT snapshot FROM run_dependencies WHERE run_id=?", (run_id,)).fetchone()
+            log = zlib.decompress(row["log"]).decode() if row["log"] else ""
+            items = json.loads(row["diagnostics"] or "[]")
+            # Older releases stored just the header. Reconstruct only from retained output.
+            if items and "context" not in items[0] and log:
+                items = diagnostics(log) or items
             return timed(row) | dict(
                 dependencies_info=json.loads(deps[0]) if deps else None,
                 limits=json.loads(limits[0]) if limits else None,
-                log=zlib.decompress(row["log"]).decode() if row["log"] else "",
+                log=log,
                 audit=json.loads(zlib.decompress(row["audit"])) if row["audit"] else None,
-                diagnostics=json.loads(row["diagnostics"] or "[]"))
+                diagnostics=source_links(items, row["repo"], row["sha"]))

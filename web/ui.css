@@ -596,3 +596,41 @@ form p,.error:not(:empty){margin-top:16px}
 @media(max-width:410px){
  #detail .detailHead .actions :is(#openQueue,#branchHistory,#run) svg{display:none}
 }
+
+/* Failure evidence and Lean diagnostics */
+.failurePanel{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding:12px 15px;border:1px solid var(--warning-line);background:var(--warning-bg);color:var(--warning-text);border-radius:10px}
+#failureInfo{flex:1 1 230px;min-width:0}
+.failureSummary{overflow-wrap:anywhere}
+.failureSummary strong,.issueHead,.issueSource{display:flex;align-items:center;gap:7px}
+.failureSummary small{display:block;margin-top:3px;font-size:13px;font-variant-numeric:tabular-nums}
+.failureSummary p{margin-top:4px;font-size:13px;color:var(--ink)}
+#openDiagnostics{background:var(--paper);font-size:13px}
+#openDiagnostics:hover{background:var(--hover)}
+.logNotice{color:var(--warning-text);background:var(--warning-bg);padding:7px 11px;margin-bottom:8px;border-radius:7px;font-size:13px;overflow-wrap:anywhere}
+.issueGroup{border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.issueGroup+.issueGroup{margin-top:14px}
+.issueGroup h3{margin:0;padding:10px 14px;font-size:14px;background:var(--head-row);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.issueGroup h3 small{display:inline-block;padding:1px 7px;border-radius:6px;background:var(--neutral);color:var(--muted);font-size:12px}
+.issueGroup .issue{padding:12px 14px}
+.issueHead{flex-wrap:wrap;font-size:13px;gap:5px 12px}
+.issueHead b{font-size:12px;border-radius:6px;padding:3px 7px;background:var(--negative)}
+.issueHead .warning{background:var(--warning-bg)}
+.issueHead .info{background:var(--info-bg);color:var(--info)}
+.issueHead small{font-size:12px;color:var(--muted)}
+.issueSource{color:var(--brand);min-width:0;gap:3px;text-underline-offset:3px}
+.issueSource svg{width:14px;height:14px}
+.copyIssue{margin-left:auto;color:var(--brand);font-size:12px}
+.copyField{position:fixed;top:0;left:0;opacity:0;width:1px;height:1px}
+.issue .issueMessage{color:var(--ink);font-weight:550}
+.issue .issueContext{color:var(--ink);background:var(--subtle);padding:10px 12px;border-radius:7px;max-height:44vh;overflow:auto}
+.issueGoal{color:var(--progress-ink);font-weight:700}
+.issueFeedback,.issueTruncated{display:block;margin-top:8px;font-size:12px}
+.issueFeedback{color:var(--brand)}
+@media(max-width:540px){
+ .issueGroup h3,.issueGroup .issue,.failurePanel{padding:10px}
+ .issueHead{gap:6px}
+ .issueHead code{font-size:12px}
+ .issueHead .issueSource,.issueHead>code{order:1;width:100%}
+ .issue .issueContext{padding:8px}
+ .tabBar button{white-space:normal;line-height:1.3}
+}
