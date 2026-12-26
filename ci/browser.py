@@ -1,4 +1,5 @@
 """Run the dashboard against an isolated journal. Invoke with python -m ci.browser."""
+import hashlib
 import os
 from pathlib import Path
 import secrets
@@ -52,6 +53,10 @@ def proof_runs(worker, work):
                                  source="Aux.lean", line=12, unfinished=True, axioms=["sorryAx"],
                                  dependencies=["Aux." + dep] if dep else [],
                                  direct_axioms=[] if dep else ["sorryAx"]))
+        for row in rows:
+            row["type_fingerprint"] = hashlib.sha256(row["type"].encode()).hexdigest()
+            proof = row["name"] + (sha if row["name"] != "Arithmetic.base" else "")
+            row["proof_fingerprint"] = hashlib.sha256(proof.encode()).hexdigest()
         report = dict(statements=statements, modules=["Arithmetic"], theorems=rows,
                       theorem_count=len(rows), unfinished_count=3 if changed else 0,
                       axioms=axioms + (["sorryAx"] if changed else []), declared_axioms=axioms,
@@ -60,11 +65,13 @@ def proof_runs(worker, work):
             (work / "Aux.lean").touch()
             (objects / "Aux.olean").touch()
             report["modules"].append("Aux")
+        if not changed:
+            report["replay"] = dict(peak_rss_bytes=512 << 20)
         report["policy"] = proof_guard.evaluate(work, report, worker.proof_settings, baseline)
         report["ok"] = not report["policy"]["violations"]
         assert report["ok"] != changed
         failure = dict(kind="policy", stage="audit") if changed else None
-        worker.journal.finish(run, "FAIL" if changed else "PASS", 5200, "", report, "", failure=failure)
+        worker.journal.finish(run, "FAIL" if changed else "PASS", 8100 if changed else 5200, "", report, "", failure=failure)
         baseline = dict(sha=sha, run_id=run, statements=statements)
 
 

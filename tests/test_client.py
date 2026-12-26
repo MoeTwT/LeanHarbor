@@ -235,6 +235,45 @@ class TestClient(unittest.TestCase):
         with self.assertRaisesRegex(ClientError, "SHA"):
             Client().theorems(run)
 
+    def test_compare_cli_and_mcp_preserve_direction_and_evidence(self):
+        base, head = "a"*32, "b"*32
+        result = dict(base=dict(id=base, sha=SHA), head=dict(id=head, sha="b"*40),
+                      items=[dict(name="Demo.lemma₁", type_changed=None, proof_changed=True)],
+                      counts={"proof": 1}, warnings=["partial"])
+        self.api.replies["/api/compare"] = result
+        filters = dict(status="proof", q="lemma₁ & ≤ + #", offset=20, limit=7)
+        flags = [value for key, arg in filters.items() for value in ("--" + key, str(arg))]
+        self.assertEqual(json.loads(self.cli("compare", base, head, *flags).stdout), result)
+        args = dict(base=base, head=head, **filters)
+        message = dict(jsonrpc="2.0", id=1, method="tools/call",
+                       params=dict(name="leanharbor_compare", arguments=args))
+        response = json.loads(self.cli("mcp", payload=json.dumps(message)).stdout)["result"]
+        self.assertFalse(response["isError"])
+        self.assertEqual(json.loads(response["content"][0]["text"]), result)
+        params = {key: [str(value)] for key, value in args.items()}
+        self.assertEqual(self.api.calls, [("GET", "/api/compare", params, None)] * 2)
+
+    def test_compare_rejects_invalid_ids_filters_and_mismatched_responses(self):
+        base, head = "a"*32, "b"*32
+        for bad in (dict(base=head), dict(base="a"*20), dict(head=SHA), dict(head="A"*32),
+                    dict(base="../state"), dict(head="run1"), dict(offset=-1), dict(offset=2**31),
+                    dict(limit=True), dict(limit=0), dict(limit=101), dict(status="PASS"),
+                    dict(q="x"*257), dict(wait=1)):
+            with self.subTest(bad=bad), self.assertRaises(ClientError):
+                execute("compare", dict(base=base, head=head) | bad, mcp=True)
+        self.assertFalse(self.api.calls)
+        self.assertIn("0.7.1", self.cli("compare", base, head, code=2).stderr)
+        self.assertEqual(self.api.calls, [("GET", "/api/compare", {"base": [base], "head": [head]}, None)])
+        valid = dict(base=dict(id=base, sha=SHA), head=dict(id=head, sha=SHA))
+        for side in ("base", "head"):
+            for bad in (None, {"id": "c"*32, "sha": SHA}, {"id": valid[side]["id"], "sha": "bad"}):
+                self.api.replies["/api/compare"] = valid | {side: bad}
+                with self.subTest(side=side, bad=bad), self.assertRaises(ClientError):
+                    Client().compare(base, head)
+        # Different attempts of the same commit are legitimate.
+        self.api.replies["/api/compare"] = valid
+        self.assertEqual(Client().compare(base, head), valid)
+
     def test_queue_modes_and_cancelled_ticket(self):
         self.api.replies["/api/queue"] = {"jobs": []}
         self.assertEqual(json.loads(self.cli("queue", "a"*20).stdout), {"jobs": []})
@@ -313,7 +352,7 @@ class TestClient(unittest.TestCase):
 
     def test_about_mcp_and_older_server(self):
         old = json.loads(self.cli("about").stdout)
-        self.assertEqual(old["client_version"], "0.6.3")
+        self.assertEqual(old["client_version"], "0.7.1")
         self.assertIsNone(old["version"])
         self.assertIsNone(old["update_available"])
         about = {"version": "0.5.4", "latest": "0.5.3", "update_available": False,
@@ -323,7 +362,7 @@ class TestClient(unittest.TestCase):
                    "params": {"name": "leanharbor_about"}}
         response = json.loads(self.cli("mcp", payload=json.dumps(message) + "\n").stdout)["result"]
         self.assertFalse(response["isError"])
-        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "0.6.3"})
+        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "0.7.1"})
         self.assertEqual(self.api.calls, [("GET", "/api/state", {}, None)] * 2)
 
     def test_versions_filters_and_selected_trial_over_mcp(self):
@@ -475,9 +514,14 @@ class TestClient(unittest.TestCase):
         replies = [json.loads(line) for line in self.cli("mcp", payload=wire).stdout.splitlines()]
         self.assertEqual([x["id"] for x in replies], [1, 2, 3, 4, 5])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.6.3")
+        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.7.1")
         tools = {t["name"]: t for t in replies[1]["result"]["tools"]}
-        self.assertEqual(len(tools), 9)
+        self.assertEqual(len(tools), 10)
+        compare = tools["leanharbor_compare"]
+        self.assertTrue(compare["annotations"]["readOnlyHint"])
+        self.assertFalse(compare["annotations"]["openWorldHint"])
+        self.assertEqual(compare["inputSchema"]["required"], ["base", "head"])
+        self.assertIn("proof", compare["inputSchema"]["properties"]["status"]["enum"])
         browse = tools["leanharbor_theorems"]
         self.assertTrue(browse["annotations"]["readOnlyHint"])
         self.assertFalse(browse["annotations"]["openWorldHint"])

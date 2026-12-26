@@ -114,7 +114,7 @@ class TestDashboard(unittest.TestCase):
         self.request("check-updates", {}, code=401)
         self.login()
         with patch.object(dashboard, "MIRROR_ROOT", self.path.parent):
-            self.assertEqual(self.request("state")["about"]["version"], "0.6.3")
+            self.assertEqual(self.request("state")["about"]["version"], "0.7.1")
             self.request("check-updates", {}, code=403, csrf=False)
             self.request("check-updates", {}, code=202)
             self.assertTrue(self.request("state")["about"]["checking"])
@@ -404,6 +404,45 @@ class TestDashboard(unittest.TestCase):
         token = self.request("history/preview", {"filters": {}})["token"]
         self.request("history/clear", {"filters": {}, "token": token})
         self.request(url, code=404)
+
+    def test_compare_history_requires_two_audits_from_one_branch(self):
+        self.enterContext(patch.dict(os.environ, JOURNAL_ROOT=str(self.path.parent)))
+        self.request("compare", code=401)
+        self.login()
+
+        def store(branch, name, audit=True):
+            worker = dashboard.from_project(dict(repo="Example/Proofs", branch=branch))
+            sha = "a"*40
+            worker.journal.publish(worker.ident, sha, "", [(sha, "Test")], [])
+            rid, _, _ = worker.journal.claim(worker, sha)
+            report = dict(theorems=[dict(name=name, module="Demo", axioms=[], dependencies=[])])
+            worker.journal.finish(rid, "PASS", 100, "sensitive log", report if audit else None, "")
+            return rid
+
+        base = store("main", "Demo.original")
+        head = store("main", "Demo.current")
+        other = store("topic", "Demo.original")
+        quick = store("topic", "Demo.quick", False)
+        flags = {r["id"]: r["has_audit"] for r in self.request("history")["runs"]}
+        self.assertTrue(flags[head])
+        self.assertFalse(flags[quick])
+        query = f"compare?base={base}&head={head}"
+        for suffix in ("&q=a&q=b", "&base=bad", "&offset=-1", "&limit=101",
+                       "&status=unsupported", "&x=1", "&q="+"a"*257):
+            self.request(query + suffix, code=400)
+        for left, right in ((base, base), (base, other), (other, quick), ("bad", base)):
+            self.request(f"compare?base={left}&head={right}", code=400)
+        self.request("compare?base=" + "0"*32 + "&head=" + head, code=404)
+        with patch.object(dashboard.Journal, "detail", side_effect=AssertionError("log read")), \
+                patch.object(dashboard, "API_TOKEN", "x"*40):
+            self.cookie, self.token = "", dashboard.API_TOKEN
+            page = self.request(query + "&status=added")
+            self.assertEqual(page["base"]["id"], base)
+            self.assertEqual(page["head"]["id"], head)
+            self.assertEqual([item["name"] for item in page["items"]], ["Demo.current"])
+            self.assertNotIn("sensitive log", json.dumps(page))
+            inverse = self.request(f"compare?base={head}&head={base}&status=removed")
+            self.assertEqual(inverse["items"][0]["name"], "Demo.current")
 
     def test_management(self):
         self.login()

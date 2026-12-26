@@ -24,6 +24,10 @@ languageButton.onclick = () => {
 };
 
 const labels = {
+  '重试':'Retry',
+  '比较记录':'Compare runs','重选基准':'Change base','退出比较':'Exit comparison','证明变化':'Proof changes',
+  '关闭比较':'Close comparison','交换比较方向':'Swap runs','搜索定理、模块或命题':'Search theorems, modules or types',
+  '变化类别':'Change category',
   '证明保护':'Proof safeguards','快速验证跳过证明保护。请选择包含声明审计的模式。':'Quick builds skip safeguards. Choose a mode that audits declarations.',
   '解除锁定':'Unlock baseline','主定理':'Main theorems','保护的定义（def / abbrev）':'Protected definitions (def / abbrev)',
   '每行一个完整名称。仅监控时检查声明是否存在，锁定后比较定理类型及所选定义的类型和内容。':'One qualified name per line. Monitoring checks presence. Lock a baseline to compare theorem types and the types and bodies of selected definitions.',

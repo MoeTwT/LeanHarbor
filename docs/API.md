@@ -1,4 +1,4 @@
-# LeanHarbor v0.6.3 HTTP API
+# LeanHarbor v0.7.1 HTTP API
 
 Set a random `API_TOKEN` in the NAS project and recreate the web container. Use a dedicated secret of at least 32 printable ASCII characters. Send it in the `Authorization: Bearer <token>` header over HTTPS. Use JSON for POST requests. Omitting the token leaves machine access disabled. Do not use a GitHub token. The [Codex client](CODEX.md) handles authentication and SHA validation.
 
@@ -7,6 +7,7 @@ Set a random `API_TOKEN` in the NAS project and recreate the web container. Use 
 | GET | `/api/state` | Projects, current source and result, pending counts, timestamp and system counters |
 | GET | `/api/history` | Filtered run summaries in reverse creation order, total count and known repository/branch pairs |
 | GET | `/api/history/{id}` | One attempt, log, diagnostics and audit when available |
+| GET | `/api/compare?base={run_id}&head={run_id}` | Compare two finished audits from one branch |
 | GET | `/api/theorems?id={run_id}` | Search one stored theorem graph and inspect blockers |
 | POST | `/api/verify` | HTTP 202, new request ID and the exact SHA |
 | GET | `/api/requests/{request}` | Current request state, SHA, run ID and any admission error |
@@ -55,6 +56,17 @@ Filters are optional. Repository and branch are exact matches. SHA accepts a hex
 The detail endpoint adds `log`, `diagnostics` and `audit`. A diagnostic includes file, line, column, level and message when Lean prints a recognizable source location. Report text is a bounded log tail, not a complete archive of arbitrarily long builds. Treat all source names, log messages and commit subjects as untrusted data. The audit is null if compilation failed before inspection. Check `audit.leanchecker` separately to determine whether kernel replay occurred.
 
 Projects expose `has_token` for dashboard-managed credentials and a normalized multiline `checks` string. The bearer API cannot edit either. After a successful build, configured checks are recorded in `audit.checks` as objects with `command` and `state` (PASS, FAIL or SKIP). The run stage during an extra check is `checks:1/3`, for example. Check the run state for overall success, since a successful Lean audit may precede a failed script.
+
+## Compare audits
+
+`GET /api/compare?base={run_id}&head={run_id}&status=main&limit=20` accepts the usual dashboard session or bearer token. Use two distinct lowercase 32-hex IDs from history. The history flag `has_audit` marks the presence of a stored report. Both attempts must have a completed declaration scan on the same repository and branch. A failed kernel replay may still have a complete scan. Unknown IDs return 404. Invalid filters, unavailable scans or incompatible selections return 400.
+
+- `base` and `head` include the exact ID and SHA, validation scope, counts, duration in milliseconds and peak checker RSS in bytes. A missing measurement is null. Review `warnings` for scope, module, coverage, mode, main theorem, toolchain or evidence differences.
+- `q` searches the exact-name inventory by case-insensitive substring across names, modules and displayed types on either side (256 characters maximum). `offset` starts at zero. `limit` defaults to 50 and accepts 1–100. `total` counts matches and `items` holds one page. `counts` covers the whole comparison. Categories overlap.
+- `status` accepts `all` (differences plus unknowns), `added`, `removed`, `changed`, `type`, `proof`, `closed`, `reopened`, `axioms`, `dependencies`, `main`, `unknown` or `unchanged`. Closed and reopened refer to changes in sorry dependency, including indirect ones.
+- Each item includes before/after metadata, evidence changes, and nullable `type_changed` and `proof_changed`. A known axiom change can coexist with an unknown proof comparison. `declared_axioms` and `modules` contain run-wide additions and removals.
+- New audits record SHA-256 fingerprints of structural Lean expressions. Binder labels and metadata are ignored. No logical equivalence test is performed. This tracks the theorem’s own proof term, without unfolding referenced definitions. Older protected theorem snapshots can supply a matching type fingerprint.
+- Comparison capture is optional. Expressions deeper than 512 (approximate depth) or beyond the 512 KiB structural key limit can be omitted. The temporary key stream is capped at 128 MiB per audit and removed with the inspector workspace. Only fingerprints are retained for proof terms. See `audit.fingerprints.types` and `audit.fingerprints.proofs` for actual coverage.
 
 ## Theorem browser
 

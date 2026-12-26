@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from audit import run_audit
-from theorem_lock import compare, fingerprint_statements
+from theorem_lock import compare, fingerprint_statements, read_fingerprints
 
 
 WATCH = {"theorems": ["Demo.main"], "definitions": ["Demo.P"]}
@@ -20,6 +20,18 @@ class TheoremLock(unittest.TestCase):
                  value="fun n => n = n", value_key="body"),
         ]
         self.rows = fingerprint_statements(self.raw)
+
+    def test_optional_keys_are_bounded_to_matching_rows(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "audit.keys"
+        rows = [dict(name="A"), dict(name="B"), dict(name="C")]
+        path.write_text('["A","statement",""]\n["C","bad","bad"]\n')
+        read_fingerprints(path, rows)
+        self.assertEqual(len(rows[0]["type_fingerprint"]), 64)
+        self.assertNotIn("proof_fingerprint", rows[0])
+        self.assertEqual(rows[1:], [dict(name="B"), dict(name="C")])
+        path.write_bytes(b'["A","type","truncated')
+        read_fingerprints(path, rows)
+        self.assertNotIn("proof_fingerprint", rows[0])
 
     def test_structural_not_display(self):
         rows = fingerprint_statements([self.raw[0] | {"type": "∀ m, Demo.P m"}, self.raw[1]])
@@ -62,24 +74,36 @@ class TheoremLock(unittest.TestCase):
         def check(*cmd):
             subprocess.run(cmd, check=True, cwd=root, capture_output=True, text=True, timeout=90)
 
-        def snapshot(main, pred="n = n", u="u"):
+        inventory = []
+
+        def snapshot(main, pred="n = n", u="u", proof="True.intro"):
             (root / "Mini.lean").write_text(
                 f"namespace Demo\ndef P (n : Nat) : Prop := {pred}\n"
                 f"theorem refl.{{{u}}} {{A : Type {u}}} (a : A) : a = a := rfl\n"
                 "axiom imported : True\ntheorem used : True := imported\n"
-                f"{main}\nend Demo\n")
+                f"theorem auxiliary : True := {proof}\n{main}\nend Demo\n")
             check("lake", "build")
             report = run_audit(root, check, "no", watch=watch)
             self.assertTrue(report["ok"], report["errors"])
             used = next(t for t in report["theorems"] if t["name"] == "Demo.used")
             self.assertEqual(used["direct_axioms"], ["Demo.imported"])
+            inventory.append({r["name"]: r for r in report["theorems"]})
+            for row in report["statements"]:
+                if row["kind"] == "theorem":
+                    self.assertEqual(inventory[-1][row["name"]]["type_fingerprint"], row["fingerprint"])
             return report["statements"]
 
         base = snapshot("theorem main (n : Nat) : P n := rfl")
         self.assertEqual(len(base), 3)
         self.assertTrue(compare(watch, base, base)["ok"])
-        renamed = snapshot("theorem main (k : Nat) : P k := by rfl", u="v")
+        renamed = snapshot("theorem main (k : Nat) : P k := by rfl", u="v", proof="id True.intro")
         self.assertTrue(compare(watch, base, renamed)["ok"])
+        self.assertEqual(inventory[0]["Demo.refl"]["proof_fingerprint"],
+                         inventory[1]["Demo.refl"]["proof_fingerprint"])
+        first, second = (r["Demo.auxiliary"] for r in inventory[:2])
+        for key in ("type_fingerprint", "dependencies", "axioms"):
+            self.assertEqual(first[key], second[key])
+        self.assertNotEqual(first["proof_fingerprint"], second["proof_fingerprint"])
         weakened = snapshot("theorem main (n : Nat) (_h : n ≤ 100) : P n := rfl")
         diff = compare(watch, base, weakened)
         self.assertFalse(diff["ok"])

@@ -1,5 +1,11 @@
 # LeanHarbor milestones
 
+## 0.7.1
+
+- Compare two stored declaration audits on the same branch, including repeated attempts of one commit. Review theorem additions, removals and changes alongside the validation scope, duration and peak replay RSS.
+- Track compiled type and proof terms separately. Distinguish a direct proof change from changes in theorem dependencies, axiom usage or unfinished proofs inherited from another lemma. Incomplete evidence remains unknown.
+- Add read-only comparison to history, HTTP, the CLI and MCP. No database migration or automatic recheck of old commits is required.
+
 ## 0.6.3
 
 - Use one two-second verifier memory snapshot for both live dashboard readings. Preserve historical checker samples.

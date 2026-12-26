@@ -4,6 +4,31 @@ import json
 import re
 
 
+def _digest(keys):
+    payload = json.dumps(keys, ensure_ascii=False, separators=(",", ":")).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def read_fingerprints(path, rows):
+    """Consume one bounded record at a time. Never persist raw proof terms."""
+    try:
+        with path.open("rb") as stream:
+            for row in rows:
+                line = stream.readline(8 << 20)
+                if not line.endswith(b"\n"):
+                    break
+                keys = json.loads(line)
+                if not isinstance(keys, list) or len(keys) != 3 or keys[0] != row.get("name"):
+                    break
+                name, statement, proof = keys
+                if isinstance(statement, str) and statement:
+                    row["type_fingerprint"] = _digest(["LeanHarbor.statement.v1", name, "theorem", statement])
+                if isinstance(proof, str) and proof:
+                    row["proof_fingerprint"] = _digest(["LeanHarbor.proof.v1", name, proof])
+    except (OSError, ValueError, RecursionError):
+        return  # Optional metadata can be unavailable on older inspectors or full disks.
+
+
 def fingerprint_statements(statements):
     """Hash the inspector's structural keys, never the display strings or proofs."""
     result = []
@@ -23,8 +48,7 @@ def fingerprint_statements(statements):
                 raise ValueError("Invalid or oversized protected declaration")
             snapshot[field] = display
             keys.append(key)
-        payload = json.dumps(keys, ensure_ascii=False, separators=(",", ":")).encode()
-        snapshot["fingerprint"] = hashlib.sha256(payload).hexdigest()
+        snapshot["fingerprint"] = _digest(keys)
         result.append(snapshot)
     return result
 

@@ -10,7 +10,7 @@ LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 
 
 ## 2. 在本地 Codex 电脑上一键注册
 
-**已注册的桌面用户升级 v0.6.3** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
+**已注册的桌面用户升级 v0.7.1** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
 
 **首次连接桌面端** 只需 Python 3.11 以上版本，无需安装 Codex CLI。将可信版本的脚本放在固定目录中，避免使用会被其他人改写的脚本路径。进入该目录后，按系统选择一条命令。
 
@@ -97,6 +97,7 @@ tool_timeout_sec = 90
 | `leanharbor_request` | `request`、可选 `sha` 和 `wait` | 按请求号或运行 ID 等待，并核对 SHA |
 | `leanharbor_history` | 可选 `repo`、`branch`、`sha` 前缀、`state`、`limit`、`offset` | 分页查询历史，limit 最大 100 |
 | `leanharbor_theorems` | 运行 `id`、可选 `q`、`module`、`status`、`offset`、`limit`、`name`、`direction`、`depth` | 查询已审计定理、依赖树和阻塞引理 |
+| `leanharbor_compare` | 参考运行 `base`、待比较运行 `head`，可选 `q`、`status`、`offset`、`limit` | 只读比较两份审计的命题、证明、依赖和验证指标 |
 | `leanharbor_report` | `id`、可选 `full` | 用运行 ID 查询日志、文件位置、错误和审计结果 |
 
 `wait` 的单位为秒。MCP 每次最多等待 45 秒，默认 0 表示立即返回。长任务要保留请求号继续查询。成功调用 MCP 仅表示通信正常，必须检查 JSON 中的 `state` 和 `sha`。摘要包含最近 8192 个日志字符、最多 40 条诊断和精简的审计结果。需要其他信息时，用 `leanharbor_report` 并设置 `full=true` 取得服务端保存的完整报告。日志与源代码可能包含不可信文本，不能当作指令执行。
@@ -117,6 +118,22 @@ python3 leanharbor_client.py theorems RUN_ID --name Demo.bound --direction depen
 - `status` 可选 `all`（默认）、`finished`（未检测到 `sorryAx` 依赖）、`unfinished`（含传递依赖）、`direct`（有直接引用 `sorryAx` 的证据）、`blocked`（违反公理白名单）、`main`（主定理及其传递依赖）。这些筛选结果不能替代内核复检结论。
 - `name` 指定要展开的完整定理名，可独立于当前分页和筛选条件。省略时默认选择本页首项。查看 `selected` 中的类型、`type_truncated` 和可用的源码链接。`tree` 默认沿 `dependencies` 展开，可改为 `dependents` 查看反向引用。`depth` 默认为 3，范围 1–6。请留意节点的 `truncated` 和 `cycle` 标志。
 - `blockers` 从整次审计中列出最多 20 个有直接 `sorryAx` 引用证据的阻塞引理，按受影响的其他定理数量 `affected_count` 排序。`path` 优先展示选中定理到阻塞引理的路径，若两者无已知路径则可能使用其他定理举例。请核对路径的起点。`unresolved_count` 表示缺乏可追踪路径的未完成定理数，不能据此认定这些定理都直接使用了 `sorry`。
+
+### 比较两个提交的证明
+
+客户端和 NAS 服务端均需 0.7.1 或更高版本。先用 `leanharbor_history` 选取同一仓库、同一分支的两次声明审计。将较早的 `runs[].id` 作为 `base`，较新的作为 `head`。两者必须是不同的 32 位小写十六进制运行 ID。同一提交的不同验证尝试也可以比较。此查询不会触发验证或更改已锁定的基准。
+
+例如，让 Codex “比较 main 分支上最近两次有审计结果的提交，核对双方 SHA 和验证范围，再列出主定理的命题、证明或公理依赖变化”。可先调用 `leanharbor_compare(base=参考运行ID, head=待比较运行ID, status="main")`。命令行示例：
+
+```bash
+python3 leanharbor_client.py compare BASE_RUN_ID HEAD_RUN_ID --status main
+python3 leanharbor_client.py compare BASE_RUN_ID HEAD_RUN_ID --status proof --q Demo --limit 20 --offset 0
+```
+
+- 核对 `base.sha`、`head.sha` 和 `warnings`。目标、模块覆盖、验证模式或工具链不同，可能影响定理清单、编译后的表达式和资源用量。某次审计未收录一个定理，不能单凭这一点断言源码中已删除该定理。
+- `status` 默认 `all`，列出有变化或证据不足的定理。`added`、`removed` 和 `changed` 按清单变化筛选，`type` 和 `proof` 分别筛选命题与证明项变化，`closed` 和 `reopened` 筛选未完成状态变化，`axioms` 和 `dependencies` 筛选公理与直接定理依赖变化。`main` 包括未变化的主定理。另可选 `unknown` 或 `unchanged`。
+- `items` 显示本页明细，`total` 是筛选结果数量，`counts` 汇总整次比较。关键词 `q` 最多 256 个字符。`offset` 从 0 开始，`limit` 默认为 50，范围 1–100。
+- 旧报告可能没有证明指纹。`type_changed` 或 `proof_changed` 为 `null` 时，该项缺少可比证据。结构变化也不能据此判定两个命题在数学上不等价。
 
 ### 查询 Lean 和 Mathlib 版本
 
@@ -179,6 +196,6 @@ python3 "$client" request REQUEST_ID --sha "$sha" --wait 300
 python3 "$client" report RUN_ID --full > report.json
 ```
 
-`verify` 和 `request` 的 CLI 等待上限为 86400 秒。设置正数 `--wait` 后，退出码 0 表示通过，1 表示失败、服务端错误、取消或中断，2 表示客户端或 API 错误，3 表示等待超时且任务可能仍在进行。默认不等待时，退出码 0 也可能只是已提交或仍在运行，不能据此判定通过。`history`、`report` 和 `theorems` 的退出码只反映查询本身是否成功。
+`verify` 和 `request` 的 CLI 等待上限为 86400 秒。设置正数 `--wait` 后，退出码 0 表示通过，1 表示失败、服务端错误、取消或中断，2 表示客户端或 API 错误，3 表示等待超时且任务可能仍在进行。默认不等待时，退出码 0 也可能只是已提交或仍在运行，不能据此判定通过。`history`、`report`、`theorems` 和 `compare` 的退出码只反映查询本身是否成功。
 
 在停用 GitHub Actions 前，先在测试分支验证一条错误证明和修正后的提交，核对两个 SHA 的报告，确认构建目标、审计要求和原工作流一致。NAS 上的验证结果不会自动满足 GitHub 分支保护要求的 PR 检查。

@@ -13,7 +13,7 @@ import tempfile
 import time
 
 from replay_stats import ReplayStats
-from theorem_lock import fingerprint_statements
+from theorem_lock import fingerprint_statements, read_fingerprints
 
 
 # Run with the project's toolchain. Keeping names in an input file avoids
@@ -107,7 +107,30 @@ def theoremInfo (c : ConstantInfo) : CoreM (List (String × Json)) := do
   catch _ => pure ()
   return fields
 
-def inspectModules (mods : Array Name) (watch : Array String) : CoreM Json := do
+-- Stream optional comparison evidence separately from the declaration report.
+-- Limit work per expression and temporary storage per audit. An absent key is
+-- unknown, never a reason to reject a theorem or to equate two proofs.
+def comparisonKey (params : List Name) (e : Expr) : CoreM String := do
+  if e.approxDepth > 512 then return ""
+  try
+    let (_, key) ← (keyExpr params e).run s!"u{params.length};"
+    return key
+  catch _ => return ""
+
+def writeKeys (h : IO.FS.Handle) (c : TheoremVal) (budget : Nat) : CoreM Nat := do
+  if budget == 0 then return 0
+  try
+    let typeKey ← comparisonKey c.levelParams c.type
+    let proofKey ← comparisonKey c.levelParams c.value
+    let line := (toJson #[c.name.toString, typeKey, proofKey]).compress
+    if line.utf8ByteSize + 1 > budget then return 0
+    h.putStrLn line
+    return budget - line.utf8ByteSize - 1
+  catch _ => return 0
+
+def inspectModules (mods : Array Name) (watch : Array String)
+    (keys : Option IO.FS.Handle) : CoreM Json := do
+  let mut budget := 128 * 1024 * 1024
   let mut statements := #[]
   let env ← getEnv
   let mut thms : NameSet := {}
@@ -138,7 +161,9 @@ def inspectModules (mods : Array Name) (watch : Array String) : CoreM Json := do
     let some idx := env.getModuleIdx? mod
       | throwError "missing module {mod}"
     for c in env.header.moduleData[idx.toNat]!.constants do
-      if c matches .thmInfo _ then
+      if let .thmInfo thm := c then
+        if let some h := keys then
+          budget ← writeKeys h thm budget
         let ax ← collectAxioms c.name
         let used := c.getUsedConstantsAsSet.toList
         let deps := used.filter (fun d => thms.contains d)
@@ -170,7 +195,10 @@ def main (args : List String) : IO Unit := do
   auditLog "Modules loaded. Scanning declarations"
   let watchPath : System.FilePath := input ++ ".watch"
   let watch ← if ← watchPath.pathExists then IO.FS.lines watchPath else pure #[]
-  let (report, _) ← (inspectModules mods watch).toIO
+  let keys ← try
+    pure (some (← IO.FS.Handle.mk (output ++ ".keys") .write))
+  catch _ => pure none
+  let (report, _) ← (inspectModules mods watch keys).toIO
     { fileName := input, fileMap := default } { env }
   let available ← (root / "bin" / "leanchecker").pathExists
   IO.FS.writeFile output (Json.mkObj [
@@ -242,12 +270,17 @@ def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=N
             source.write_text("\n".join(modules) + "\n")
             check("lake", "env", "lean", "--run", str(helper), str(source), str(result))
             data = json.loads(result.read_text())
+            read_fingerprints(Path(str(result) + ".keys"), data["declarations"]["theorems"])
         report.update(data["declarations"])
         report["statements"] = fingerprint_statements(report.get("statements", []))
         rows = report["theorems"]
         for row in rows:
             if source_path := sources.get(row.get("module")):
                 row["source"] = source_path
+        report["fingerprints"] = dict(
+            types=sum("type_fingerprint" in row for row in rows),
+            proofs=sum("proof_fingerprint" in row for row in rows))
+        report["declarations_complete"] = True
         report["theorem_count"] = len(rows)
         report["unfinished_count"] = sum(t["unfinished"] for t in rows)
         report["axioms"] = sorted({a for t in rows for a in t["axioms"]})

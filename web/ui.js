@@ -1,6 +1,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const icons = {
+  compare:'M4 5a2 2 0 1 0 4 0a2 2 0 1 0-4 0M16 19a2 2 0 1 0 4 0a2 2 0 1 0-4 0M6 7v8q0 4 4 4h2m-3-3 3 3-3 3M18 17V9q0-4-4-4h-2m3-3-3 3 3 3',
+  swap:'M4 8h16l-4-4M20 16H4l4 4',
   lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
   queue:'M9 5h12M9 12h12M9 19h12M3 5h1m-1 7h1m-1 7h1',
   top:'M4 4h16M12 21V8m-6 6 6-6 6 6', up:'M12 21V4m-7 7 7-7 7 7',
@@ -997,6 +999,9 @@ function resetHistory() {
   clearPlan=null;
   $('clearDialog').close();
   $('runDetail').close();
+  $('compareDialog').close();
+  historyRuns=[];
+  setComparing(false);
   $('historyList').textContent='';
   historySeq++; detailSeq++;
   branches=[]; offset=0;
@@ -1026,16 +1031,218 @@ async function getJSON(path,timeout=12000) {
   if(!response.ok) throw Error(localizeError(data.error)||tr('无法读取记录，请稍后重试','Could not fetch records. Please try again later.'));
   return data;
 }
+// A comparison follows two immutable run IDs, even across filters and pages.
+let historyRuns=[], comparing=false, compareBase=null, compareHead=null;
+let compareOffset=0, compareTimer, compareRequest;
+const compareLimit=20;
+const compareLabels={
+  all:tr('变化及待确认','Changes and unknowns'), added:tr('新增','Added'), removed:tr('移除','Removed'),
+  changed:tr('已修改','Changed'), type:tr('命题变化','Type changed'), proof:tr('证明变化','Proof changed'),
+  closed:tr('不再依赖 sorry','No longer uses sorry'), reopened:tr('新增 sorry 依赖','Now uses sorry'),
+  axioms:tr('公理变化','Axioms changed'), dependencies:tr('依赖变化','Dependencies changed'),
+  main:tr('主定理','Main theorems'), unknown:tr('待确认','Unknown'), unchanged:tr('未变化','Unchanged')
+};
+function disabledComparison(r) {
+  if(r.has_audit===false||r.state==='RUNNING'||r.options?.mode==='quick') return tr('请选择已结束且有声明审计的记录','Choose a finished run with a declaration audit');
+  if(compareBase && (r.repo!==compareBase.repo||r.branch!==compareBase.branch))
+    return tr('请选择同一仓库和分支','Choose the same repository and branch');
+  return '';
+}
+function setComparing(on,base=null) {
+  comparing=on; compareBase=base;
+  toggle($('startCompare'),on);
+  $('compareChoice').hidden=!on;
+  $('clearCompareBase').hidden=!base;
+  $('comparePrompt').textContent=base?
+    tr('基准 ','Base ')+base.repo+' · '+base.branch+' · '+short(base.sha)+' · '+attemptLabel(base.attempt)+
+      tr('。请选择同一分支的另一条审计记录。','. Select another audited run on this branch.'):
+    tr('先选择一条有声明审计的记录作为比较基准。','Select an audited run as the base for comparison.');
+  if(historyRuns.length) $('historyList').innerHTML=historyRuns.map(runRow).join('');
+}
+function chooseRun(id) {
+  const run=historyRuns.find(r=>r.id===id);
+  if(!run||disabledComparison(run)) return;
+  if(!compareBase||compareBase.id===id) {
+    setComparing(true,compareBase?null:run);
+    [...$('historyList').children].find(node=>node.dataset.run===id)?.focus({preventScroll:true});
+    return;
+  }
+  compareHead=run;
+  $('compareQuery').value='';
+  $('compareStatus').innerHTML=optionList(compareLabels);
+  $('compareDialog').showModal();
+  showComparison();
+}
+function compareRunCard(run,label) {
+  return '<div><b>'+label+'</b><code title="'+esc(run.sha)+'">'+esc(short(run.sha))+'</code>'+badge(run)+'</div>'+
+    '<strong>'+esc(run.subject||tr('无提交说明','No commit message'))+'</strong>'+
+    '<small>'+localTime(run.started)+' · '+esc(attemptLabel(run.attempt))+'</small>';
+}
+function showComparison() {
+  $('compareScroll').scrollTop=0;
+  $('compareBranch').textContent=compareBase.repo+' · '+compareBase.branch;
+  $('compareBase').innerHTML=compareRunCard(compareBase,tr('基准','Base'));
+  $('compareHead').innerHTML=compareRunCard(compareHead,tr('对比','Head'));
+  $('compareOverview').hidden=$('compareFilters').hidden=true;
+  compareOffset=0;
+  loadComparison();
+}
+function compareMetric(label,before,after,format=String) {
+  const show=n=>Number.isFinite(n)?format(n):'—';
+  const delta=Number.isFinite(before)&&Number.isFinite(after)?after-before:null;
+  const diff=delta===null?'—':delta===0?'0':(delta>0?'+':'−')+format(Math.abs(delta));
+  return '<div><small>'+label+'</small><strong>'+esc(diff)+'</strong><span>'+esc(show(before))+
+    icon('arrow')+esc(show(after))+'</span></div>';
+}
+function compareLists(label,change) {
+  if(!change || (!change.added.length&&!change.removed.length)) return '';
+  const lines=(names,sign,cls)=>names.length?'<div class="'+cls+'">'+names.map(n=>
+    '<code>'+sign+' '+esc(n)+'</code>').join('')+'</div>':'';
+  return '<details class="compareChanges"><summary>'+label+' · +'+change.added.length+' / −'+change.removed.length+
+    '</summary>'+lines(change.removed,'−','minus')+lines(change.added,'+','plus')+'</details>';
+}
+function compareOverview(data) {
+  const {base:b,head:h}=data;
+  const metric=(key,label,fmt)=>compareMetric(label,b[key],h[key],fmt);
+  $('compareMetrics').innerHTML=metric('theorem_count',tr('定理','Theorems'))+
+    metric('unfinished_count',tr('未完成证明','Unfinished'))+
+    metric('declared_axiom_count',tr('项目声明的公理','Declared axioms'))+
+    metric('module_count',tr('已审计模块','Audited modules'))+
+    metric('duration_ms',tr('验证耗时','Duration'),duration)+
+    metric('peak_rss_bytes',tr('复检进程峰值 RSS','Peak replay RSS'),byteSize);
+  const warnings={
+    scope:tr('构建目标不同。','Build targets differ.'),modules:tr('审计模块不同。','Audited modules differ.'),
+    coverage:tr('有源码未纳入审计。','Some sources were not audited.'),
+    mode:tr('验证模式不同。','Verification modes differ.'),
+    toolchain:tr('Lean 版本不同，编译后的表达式可能变化。','Lean versions differ and may affect compiled expressions.'),
+    main:tr('监控的主定理不同。','The watched main theorems differ.'),
+    partial:tr('部分记录缺少可比的指纹，无法确认命题或证明是否相同。','Missing fingerprints prevent some type or proof comparisons.')
+  };
+  const notes=data.warnings.map(code=>warnings[code]).filter(Boolean);
+  if(data.warnings.some(k=>['scope','modules','coverage'].includes(k)))
+    notes.push(tr('新增和移除仅表示审计清单的变化。','Additions and removals refer only to the audited lists.'));
+  $('compareWarnings').hidden=!notes.length;
+  $('compareWarnings').textContent=notes.join(' ');
+  const scope=r=>[r.toolchain,modes[r.mode]||r.mode,
+    r.targets==null?tr('目标未知','Targets unknown'):r.targets.join(' ')||tr('默认目标','Default targets')].filter(Boolean).join(' · ');
+  $('compareScope').innerHTML='<details class="compareChanges"><summary>'+tr('验证范围','Verification scope')+
+    '</summary><code>'+tr('基准','Base')+' · '+esc(scope(b))+'</code><code>'+tr('对比','Head')+' · '+esc(scope(h))+'</code></details>'+
+    compareLists(tr('公理声明','Declared axioms'),data.declared_axioms)+compareLists(tr('模块','Modules'),data.modules);
+  $('compareOverview').hidden=$('compareFilters').hidden=false;
+  for(const option of $('compareStatus').options)
+    option.textContent=compareLabels[option.value]+' ('+data.counts[option.value]+')';
+}
+// Highlight only the differing display range. Fingerprints determine the verdict.
+function compareType(text,other) {
+  if(!other||text===other) return esc(text);
+  const a=Array.from(text),b=Array.from(other);
+  let start=0,end=0;
+  while(start<a.length && a[start]===b[start]) start++;
+  while(end<Math.min(a.length,b.length)-start && a[a.length-1-end]===b[b.length-1-end]) end++;
+  const tail=a.length-end;
+  if(tail===start) return esc(text);
+  return esc(a.slice(0,start).join(''))+'<mark>'+esc(a.slice(start,tail).join(''))+'</mark>'+esc(a.slice(tail).join(''));
+}
+function compareSide(row,run,label,other,typeChanged) {
+  if(!row) return '<div><b>'+label+'</b><p>'+tr('该记录中未审计此定理','Not in this audit')+'</p></div>';
+  const location=esc((row.source||row.module||'—')+(row.line?':'+row.line:''));
+  const link=row.source_url?.startsWith('https://github.com/'+run.repo+'/blob/'+run.sha+'/')
+    ?'<a class="issueSource" href="'+esc(row.source_url)+'" target="_blank" rel="noopener noreferrer">'+location+icon('external')+'</a>':location;
+  const list=(title,names)=>names?.length?'<p>'+title+' · '+esc(names.join(' · '))+'</p>':'';
+  return '<div><b>'+label+' · '+esc(short(run.sha))+'</b><p>'+link+'</p>'+
+    (row.type?'<pre>'+compareType(row.type,typeChanged && other?.type)+(row.type_truncated?' …':'')+'</pre>':'<p>'+tr('无命题文本','Type unavailable')+'</p>')+
+    (row.unfinished?'<small class="danger">'+tr('依赖 sorry','Uses sorry')+'</small>':'')+
+    (!other?list(tr('公理','Axioms'),row.axioms)+list(tr('直接依赖','Direct dependencies'),row.dependencies):'')+'</div>';
+}
+function compareItem(item) {
+  const label=k=>k==='module'?tr('模块变化','Module changed'):compareLabels[k];
+  const changes=item.changes.length?item.changes:[item.status];
+  const both=item.before&&item.after;
+  const evidence=value=>value===true?tr('已变化','Changed'):value===false?tr('未变化','Unchanged'):tr('待确认','Unknown');
+  return '<details class="compareItem" data-name="'+esc(item.name)+'"><summary><code>'+esc(item.name)+'</code>'+
+    '<span class="diffTags">'+(item.is_main?'<span class="diffTag main">'+tr('主定理','Main theorem')+'</span>':'')+
+    changes.map(k=>'<span class="diffTag '+esc(k)+'">'+esc(label(k))+'</span>').join('')+'</span></summary>'+
+    '<div class="compareEvidence">'+(both?'<p>'+tr('命题结构','Type structure')+' · '+evidence(item.type_changed)+
+      '　'+tr('证明项','Proof term')+' · '+evidence(item.proof_changed)+'</p>':'')+
+    '<div class="compareSides">'+compareSide(item.before,compareBase,tr('基准','Base'),item.after,item.type_changed)+
+    compareSide(item.after,compareHead,tr('对比','Head'),item.before,item.type_changed)+'</div>'+
+    compareLists(tr('公理依赖','Axiom dependencies'),item.axioms)+
+    compareLists(tr('直接依赖','Direct dependencies'),item.dependencies)+'</div></details>';
+}
+function cancelComparison() {
+  clearTimeout(compareTimer);
+  compareRequest?.abort();
+  compareRequest=null;
+}
+function loadComparison(delay=0) {
+  cancelComparison();
+  const request=compareRequest=new AbortController();
+  const params=new URLSearchParams({base:compareBase.id,head:compareHead.id,q:$('compareQuery').value.trim(),
+    status:$('compareStatus').value,limit:compareLimit,offset:compareOffset});
+  $('compareResults').textContent='';
+  $('compareCount').textContent=tr('正在比较…','Comparing…');
+  $('compareError').hidden=$('retryCompare').hidden=true;
+  $('comparePrev').disabled=$('compareNext').disabled=true;
+  compareTimer=setTimeout(async()=>{
+    const timeout=setTimeout(()=>request.abort(),30000);
+    try {
+      const response=await fetch('/api/compare?'+params,{signal:request.signal});
+      if(request!==compareRequest) return;
+      if(response.status===401) return lock(tr('登录已过期，请重新登录','Session expired. Sign in again.'));
+      if(response.status===404) throw Error(tr('记录不存在，请重新选择。','Run not found. Select another run.'));
+      if(response.status===400) throw Error(tr('请选择同一分支中两条已完成声明审计的记录。','Choose two runs with declaration audits on the same branch.'));
+      const data=await response.json();
+      if(request!==compareRequest) return;
+      if(!response.ok||data.base?.id!==compareBase.id||data.head?.id!==compareHead.id||
+         data.base.sha!==compareBase.sha||data.head.sha!==compareHead.sha) throw Error();
+      if($('compareOverview').hidden) compareOverview(data);
+      $('compareCount').textContent=(data.total?(data.offset+1)+'–'+(data.offset+data.items.length):'0')+' / '+data.total;
+      $('comparePrev').disabled=!data.offset;
+      $('compareNext').disabled=data.offset+data.items.length>=data.total;
+      $('compareResults').innerHTML=data.items.map(compareItem).join('')||
+        '<p class="compareEmpty">'+tr('没有符合条件的定理。','No matching theorems.')+'</p>';
+    } catch(err) {
+      if(request!==compareRequest) return;
+      $('compareCount').textContent='';
+      $('compareError').textContent=err.name==='Error'&&err.message?err.message:tr('比较失败，请重试。','Could not compare these runs. Try again.');
+      $('compareError').hidden=$('retryCompare').hidden=false;
+    } finally { clearTimeout(timeout); }
+  },delay);
+}
+$('startCompare').onclick=()=>setComparing(!comparing);
+$('clearCompareBase').onclick=()=>setComparing(true);
+$('stopCompare').onclick=()=>setComparing(false);
+$('closeCompare').onclick=()=>$('compareDialog').close();
+$('compareDialog').onclose=()=>{
+  cancelComparison();
+  compareHead=null;
+  for(const key of ['compareResults','compareMetrics','compareWarnings','compareBranch','compareBase','compareHead','compareScope','compareError'])
+    $(key).textContent='';
+};
+$('swapCompare').onclick=()=>{
+  [compareBase,compareHead]=[compareHead,compareBase];
+  setComparing(true,compareBase);
+  showComparison();
+};
+$('compareQuery').oninput=()=>{compareOffset=0; loadComparison(230);};
+$('compareStatus').onchange=()=>{compareOffset=0; loadComparison();};
+$('comparePrev').onclick=()=>{compareOffset=Math.max(0,compareOffset-compareLimit); loadComparison();};
+$('compareNext').onclick=()=>{compareOffset+=compareLimit; loadComparison();};
+$('retryCompare').onclick=()=>loadComparison();
+
 function runRow(r) {
   const subject=r.subject||tr('无提交说明','No commit message');
   const scope=scopeText(r.options);
   const summary=[failureTitle(r.failure),localizeError(r.summary)].filter(Boolean).join(' · ');
   const cause=r.state==='FAIL' && summary ? '<small class="cause" title="'+esc(summary)+'">'+esc(summary)+'</small>':'';
-  return '<button class="runGrid historyRow" data-run="'+esc(r.id)+'">'+badge(r)+
+  const chosen=compareBase?.id===r.id;
+  const reason=comparing && disabledComparison(r);
+  const attrs=!comparing?'':reason?' disabled title="'+esc(reason)+'"':' aria-pressed="'+chosen+'"';
+  return '<button class="runGrid historyRow" data-run="'+esc(r.id)+'"'+attrs+'>'+badge(r)+
     '<span class="runRepo"><b>'+esc(r.repo)+'</b><small>'+icon('branch')+esc(r.branch)+'</small></span>'+
     '<span class="runCommit"><span title="'+esc(subject)+'">'+esc(subject)+'</span><code>'+esc(short(r.sha))+'</code>'+(scope?'<small title="'+esc(scope)+'">'+esc(scope)+'</small>':'')+cause+'</span>'+
     '<time>'+localTime(r.started)+'</time>'+
-    '<span class="runTime">'+duration(r.duration_ms)+'</span><span class="runAttempt">'+tr('第 '+esc(r.attempt)+' 次','#'+esc(r.attempt))+'</span>'+icon('next')+'</button>';
+    '<span class="runTime">'+duration(r.duration_ms)+'</span><span class="runAttempt">'+tr('第 '+esc(r.attempt)+' 次','#'+esc(r.attempt))+'</span>'+icon(!comparing?'next':chosen?'check':'plus')+'</button>';
 }
 function scheduleHistory(delay=0) {
   clearTimeout(historyTimer); historySeq++;
@@ -1118,6 +1325,7 @@ $('confirmClear').onclick=async()=>{
     if(plan!==clearPlan) return;
     clearPlan=null;
     $('clearDialog').close();
+    if(deleted && comparing) setComparing(false);
     toast(tr('已删除 '+deleted+' 条历史记录','Deleted '+deleted+(deleted===1?' record':' records')));
     scheduleHistory();
   } catch(err) {
@@ -1142,6 +1350,7 @@ async function loadHistory() {
     setOptions();
     $('historyError').hidden=true;
     $('historyUpdated').textContent=tr('按开始时间倒序 · 更新于 ','Newest first · Updated ')+fmt(Date.now()/1000);
+    historyRuns=runs;
     const content=runs.map(runRow).join('')||'<div class="noRuns">'+icon('history')+'<h2>'+tr('暂无匹配的验证记录','No matching runs')+'</h2><p>'+tr('可以调整筛选条件，或在工作台发起一次验证。','Adjust the filters or start a run from the dashboard.')+'</p></div>';
     if(content!==$('historyList').innerHTML) {
       const focused=document.activeElement?.dataset?.run;
@@ -1157,6 +1366,7 @@ async function loadHistory() {
     if(seq!==historySeq) return;
     $('historyError').textContent=tr('历史记录加载失败 · ','Could not load history · ')+err.message;
     $('historyError').hidden=false;
+    historyRuns=[];
     $('historyList').textContent='';
     $('pageTotal').textContent=''; $('pageNumber').textContent='';
     $('previousPage').disabled=$('nextPage').disabled=true;
@@ -1643,6 +1853,7 @@ function downloadReport(data,extension,type) {
 $('openDiagnostics').onclick=$('meta').onclick=$('historyList').onclick=e=>{
   const button=e.target.closest('[data-run]');
   if(!button) return;
+  if(comparing && e.currentTarget===$('historyList')) return chooseRun(button.dataset.run);
   $('runTitle').textContent=tr('读取验证记录…','Loading run…');
   $('runMeta').textContent='';
   $('runFailure').hidden=true;

@@ -20,6 +20,7 @@ import checks
 import credentials
 import failure
 import proof_guard
+import proof_diff
 import theorem_browser
 import versions
 from harbor import record, valid_duration, LIMIT_RANGES, MIRROR_ROOT, REGISTRY, from_project, projects, read, update_pending
@@ -271,6 +272,35 @@ _GRAPH_LOCK = threading.Lock()
 _graph = None
 
 
+def compare_page(query):
+    """Read both attempts from one journal snapshot, without loading any build logs."""
+    global _graph
+    fields = parse_qs(query, keep_blank_values=True, max_num_fields=6, errors="strict")
+    if (fields.keys() - {"base", "head", "q", "status", "offset", "limit"}
+            or any(len(v) != 1 for v in fields.values())):
+        raise ValueError("Invalid comparison query")
+    options = {k: v[0] for k, v in fields.items()}
+    ids = [options.pop(k, "") for k in ("base", "head")]
+    if ids[0] == ids[1] or not all(re.fullmatch("[0-9a-f]{32}", k) for k in ids):
+        raise ValueError("Select two distinct run IDs")
+    for key in ("offset", "limit"):
+        if key in options:
+            if not re.fullmatch("[0-9]{1,10}", options[key]):
+                raise ValueError("Invalid comparison page")
+            options[key] = int(options[key])
+    if (not 1 <= options.get("limit", 50) <= 100 or options.get("offset", 0) > 2147483647
+            or len(options.get("q", "")) > 256 or options.get("status", "all") not in proof_diff.STATUSES):
+        raise ValueError("Invalid comparison filter")
+    # The web container may have only 256 MiB. Avoid retaining an unrelated
+    # theorem index alongside two decoded inventories or building multiple pairs.
+    with _GRAPH_LOCK:
+        _graph = None
+        pair = Journal().comparison_pair(*ids)
+        if pair is None:
+            return None
+        return proof_diff.compare(*pair, **options)
+
+
 def theorem_page(query):
     global _graph
     args = parse_qs(query, keep_blank_values=True, max_num_fields=9, errors="strict")
@@ -477,6 +507,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = dashboard(params.get("id", ""))
             elif url.path == "/api/queue":
                 result = queue_status(params.get("id"))
+            elif url.path == "/api/compare":
+                result = compare_page(url.query)
             elif url.path == "/api/theorems":
                 result = theorem_page(url.query)
             elif url.path == "/api/history":

@@ -28,7 +28,7 @@
 </div></header>
 <section id="login" hidden>
  <img src="/harbor.svg" alt="" width="640" height="330">
- <form id="signin"><h1>登录 LeanHarbor <small>v0.6.3</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
+ <form id="signin"><h1>登录 LeanHarbor <small>v0.7.1</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
  <label>管理密码<input name="password" required type="password" placeholder="输入管理密码" autocomplete="current-password"></label>
  <div class="error" role="alert" id="loginError"></div>
  <button class="primary" data-icon="arrow">进入工作台</button></form>
@@ -124,6 +124,7 @@
   <div class="heading">
    <div><h1>验证历史</h1><p id="historyUpdated"></p></div>
    <div class="actions">
+    <button id="startCompare" class="outline" aria-pressed="false" aria-controls="compareChoice" data-icon="compare">比较记录</button>
     <button id="reloadHistory" class="outline" data-icon="refresh">刷新</button>
     <button id="clearHistory" class="outline danger" aria-haspopup="dialog">清空历史</button>
    </div>
@@ -140,6 +141,11 @@
     <label>提交 SHA<input id="shaFilter" type="search" placeholder="输入提交号前缀" maxlength="40" spellcheck="false" autocomplete="off"></label>
     <button id="resetFilters" class="plain">重置筛选</button>
    </div>
+   <div id="compareChoice" hidden>
+    <div id="comparePrompt" role="status"></div>
+    <button class="plain" id="clearCompareBase" hidden>重选基准</button>
+    <button class="outline" id="stopCompare">退出比较</button>
+   </div>
    <div role="alert" hidden id="historyError"></div>
    <div class="runGrid runHead" aria-hidden="true">
     <span>验证结果</span><span>仓库与分支</span><span>提交</span><span>开始时间</span><span>耗时</span><span>尝试</span>
@@ -152,6 +158,37 @@
   </div>
  </section>
 </main>
+<dialog id="compareDialog" aria-labelledby="compareTitle">
+ <div class="dialogHead">
+  <h2 id="compareTitle">证明变化</h2>
+  <button id="closeCompare" class="plain" aria-label="关闭比较" data-icon="close" autofocus></button>
+ </div>
+ <div id="compareScroll">
+  <div id="compareBranch"></div>
+  <div class="comparePair">
+   <div id="compareBase"></div>
+   <button id="swapCompare" class="outline" data-icon="swap" title="交换比较方向" aria-label="交换比较方向"></button>
+   <div id="compareHead"></div>
+  </div>
+  <p id="compareError" class="danger" role="alert" hidden></p>
+  <button id="retryCompare" class="outline" hidden>重试</button>
+  <div id="compareOverview" hidden>
+   <div id="compareMetrics"></div>
+   <div id="compareWarnings" hidden></div>
+   <div id="compareScope"></div>
+  </div>
+  <div id="compareFilters" hidden>
+   <input id="compareQuery" type="search" placeholder="搜索定理、模块或命题" aria-label="搜索定理、模块或命题" maxlength="256" autocomplete="off" spellcheck="false">
+   <select id="compareStatus" aria-label="变化类别"></select>
+  </div>
+  <div class="comparePager">
+   <span id="compareCount" role="status"></span>
+   <button class="outline" id="comparePrev" aria-label="上一页" data-icon="next" disabled></button>
+   <button class="outline" id="compareNext" aria-label="下一页" data-icon="next" disabled></button>
+  </div>
+  <div id="compareResults"></div>
+ </div>
+</dialog>
 <dialog id="clearDialog" aria-labelledby="clearTitle" aria-describedby="clearWarning clearKept">
  <h2 id="clearTitle">清空验证历史</h2>
  <label for="clearScope">删除范围</label>

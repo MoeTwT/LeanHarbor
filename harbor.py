@@ -631,6 +631,10 @@ class Harbor:
         def evaluate_policy(report):
             self.check_cancelled()
             policy = proof_guard.evaluate(self.work, report, self.proof_settings, self.proof_baseline)
+            fingerprints = report.get("fingerprints")
+            if fingerprints:
+                self.append(f"[Audit] Fingerprints: types {fingerprints['types']}/{report['theorem_count']}"
+                            f" | proofs {fingerprints['proofs']}/{report['theorem_count']}\n")
             coverage = policy["coverage"]
             self.append(f"[Audit] Coverage: {coverage['audited_count']}/{coverage['source_count']} sources"
                         f" | proof policy violations: {len(policy['violations'])}\n")

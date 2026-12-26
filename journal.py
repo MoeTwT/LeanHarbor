@@ -404,10 +404,11 @@ class Journal:
         offset = max(0, min(2**31, int(params.get("offset", 0))))
         with self.db() as db:
             total = db.execute("SELECT count(*) FROM runs" + where, values).fetchone()[0]
-            rows = db.execute("SELECT " + FIELDS + " FROM runs" + where +
+            rows = db.execute("SELECT " + FIELDS + ",audit IS NOT NULL AS has_audit FROM runs" + where +
                               " ORDER BY rowid DESC LIMIT ? OFFSET ?", values + [limit, offset])
             branches = db.execute("SELECT DISTINCT repo,branch FROM runs ORDER BY repo,branch")
-            return dict(runs=[timed(row) for row in rows], total=total, branches=list(map(dict, branches)))
+            return dict(runs=[timed(row) | {"has_audit": bool(row["has_audit"])} for row in rows],
+                        total=total, branches=list(map(dict, branches)))
 
     def latest_full(self, project, sha):
         """A targeted or quick check cannot replace a full-project result."""
@@ -418,6 +419,22 @@ class Journal:
                 if options.get("mode") in ("full", "paper") and not options.get("targets"):
                     return timed(row)
         return None
+
+    def comparison_pair(self, base, head):
+        with self.db() as db:
+            rows = db.execute("SELECT id,sha,repo,branch,state,duration_ms,options,audit "
+                              "FROM runs WHERE id IN (?,?)", (base, head))
+            runs = {r["id"]: dict(r) for r in rows}
+        if len(runs) != 2:
+            return None
+        if any(runs[base][key] != runs[head][key] for key in ("repo", "branch")):
+            raise ValueError("Select runs from the same repository and branch")
+        for run in runs.values():
+            if not run["audit"] or run["state"] == "RUNNING":
+                raise ValueError("No declaration audit for this run")
+            run["options"] = json.loads(run["options"] or "{}")
+            run["audit"] = json.loads(zlib.decompress(run["audit"]))
+        return runs[base], runs[head]
 
     def audit_record(self, run_id, *, include_audit=True):
         """Read only theorem evidence, never inflate build logs on a browser query."""

@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 0.6.3](CHANGELOG.md)
+[Version 0.7.1](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -142,6 +142,16 @@ Filter by repository, branch, SHA prefix and outcome. Each attempt records the c
 With the default policy, only the tip is queued on first sync. A fast-forward enqueues every newly reachable commit, including those between polls. A rewritten branch queues its new tip. Commits already unreachable before polling cannot be recovered. Interrupted automatic jobs are requeued on restart. Explicit requests become terminal and may be submitted again.
 
 After a successful Lake build, Lean inspects compiled project modules with corresponding sources, records direct theorem edges, collects transitive axioms and flags unfinished proofs and definitions. The dashboard displays the graph and permits inspection of custom axioms. Explicit target sets use separate working directories. Nonstandard layouts, stale modules with surviving source files and files outside the build can affect coverage. A failed compilation has no declaration audit.
+
+### Compare two proof audits
+
+In **History → Compare runs**, select a base and a second audited attempt on the same repository and branch. You can change pages between selections or swap the direction afterwards. This does not change a locked baseline or launch a build. Compare main theorems, newly introduced or resolved sorry dependencies, direct dependencies, axioms, duration and peak checker RSS. Results are paged and searchable.
+
+For example, completing a lemma can remove a downstream theorem’s dependency on `sorryAx` without changing that theorem’s own proof term. The comparison keeps those changes separate. Fully qualified names identify theorems. Renames show up as removals and additions. Check the scope warnings before interpreting a missing declaration as deleted source.
+
+New audits compare compiled expression structure, ignoring binder names and metadata. A tactic edit can elaborate to the same proof, and logically equivalent types can have different structures. Old or oversized expressions may lack fingerprints. Unknown comparisons are shown explicitly. See [comparison limits](docs/API.md#compare-audits) and [MCP examples](docs/CODEX.md).
+
+![Sample theorem comparison](docs/compare.png)
 
 ### Find a blocking lemma
 

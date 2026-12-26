@@ -13,7 +13,7 @@ class TestAudit(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def check_mcp_browser(self, report):
+    def check_mcp_browser(self, report, fixed):
         """Take actual compiled metadata through the journal, HTTP and stdio MCP."""
         import dashboard
         import sys
@@ -48,6 +48,24 @@ class TestAudit(unittest.TestCase):
                          f"https://github.com/Example/Demo/blob/{sha}/Demo.lean#L3")
         self.assertEqual(data["blockers"][0]["path"], ["downstream", "gap"])
         self.assertEqual(data["selected"]["axiom_paths"][0]["path"], ["downstream", "gap", "sorryAx"])
+
+        other = "e"*40
+        worker.journal.publish(worker.ident, other, "", [(other, "Fixed")], [])
+        head, _, _ = worker.journal.claim(worker, other)
+        worker.journal.finish(head, "PASS", 120, "", fixed, "")
+        message["params"] = dict(name="leanharbor_compare", arguments=dict(base=rid, head=head))
+        output = subprocess.check_output([sys.executable, "-I", str(script), "mcp"],
+                                         input=json.dumps(message)+"\n", text=True, timeout=15)
+        result = json.loads(output)["result"]
+        self.assertFalse(result["isError"], result)
+        diff = json.loads(result["content"][0]["text"])
+        self.assertEqual(diff["counts"]["closed"], 2)
+        self.assertEqual(diff["declared_axioms"]["removed"], ["customProof"])
+        items = {item["name"]: item for item in diff["items"]}
+        self.assertIs(items["gap"]["type_changed"], False)
+        self.assertIs(items["gap"]["proof_changed"], True)
+        self.assertIs(items["downstream"]["proof_changed"], False)
+        self.assertIn("closed", items["downstream"]["changes"])
 
     def test_rejects_missing_objects(self):
         result = run_audit(self.work, self.fail)
@@ -130,13 +148,14 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(rows["gap"].get("type"), "True", rows["gap"])
         self.assertEqual(rows["gap"].get("line"), 3, rows["gap"])
 
-        self.check_mcp_browser(report)
+        original = report
 
         base.write_text("theorem localFact : True := True.intro\n"
                         "theorem gap : True := True.intro\n")
         check("lake", "build")
         report = run_audit(self.work, check)
         self.assertTrue(report["ok"], report)
+        self.check_mcp_browser(original, report)
         self.assertEqual(report["unfinished_count"], 0)
         self.assertEqual(report["axioms"], [])
         prefix = subprocess.check_output(["lake", "env", "lean", "--print-prefix"],
