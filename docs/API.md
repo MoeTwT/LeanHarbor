@@ -1,4 +1,4 @@
-# LeanHarbor v0.8.0 HTTP API
+# LeanHarbor v0.9.0 HTTP API
 
 Set a random `API_TOKEN` in the NAS project and recreate the web container. Use a dedicated secret of at least 32 printable ASCII characters. Send it in the `Authorization: Bearer <token>` header over HTTPS. Use JSON for POST requests. Omitting the token leaves machine access disabled. Do not use a GitHub token. The [Codex client](CODEX.md) handles authentication and SHA validation.
 
@@ -124,3 +124,22 @@ In 0.8.0, branch settings accept string values. Use `schedule_timezone` (IANA, d
 Set `checkpoint_mode` to `off` (default) or `reuse`. Reuse requires the same branch, commit, application version, modules, toolchain and search paths, Lean sources and artifacts including dependencies, options, limits, checks and proof settings. Unsupported paths, unreadable inputs and corrupt records fall back to fresh verification. Reuse never infers progress from module announcements.
 
 Read `result.execution` in state or `execution` on a history row or report. Older records may have null execution. The admission snapshot is in `schedule`. Durations in `stage_seconds` cover recorded work in this attempt, including lookup cost. `checkpoints` lists written phases and `reused` lists reused phases. `resumed_from` identifies the original declaration run and `replay_from` the original successful replay. `recovered_from` identifies an interrupted automatic attempt. Source runs can expire independently. A saved stage alone never certifies the entire run.
+
+## Offline reports and badges
+
+`GET /api/export/{run_id}?format=json&redacted=1` accepts a dashboard session or API token. Use a 32-character lowercase history ID. Supported formats are `html` (default), `md`, `json` and `svg`. Redaction defaults to `1`. Set `0` explicitly for private data. SVG always contains an aggregate verdict. Unknown IDs return 404, unfinished attempts 409 and invalid query parameters 400. Successful responses are UTF-8 attachments. Verify `X-Content-SHA256` against the file bytes and check `X-LeanHarbor-Redacted` against the requested scope.
+
+JSON contains `report` with schema `leanharbor.report.v1` and `sha256` over that object serialized in Python with `json.dumps(report, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')`. HTML and Markdown include the same scope-specific digest. This checks consistency, not authorship. The private report uses evidence captured during the attempt. Check `environment.manifest_status` before reproducing. Values are `complete`, `missing`, `invalid`, `oversize`, `redacted` and `unrecorded`. A reused replay carries the original run ID. The redacted object contains only schema, scope and summary.
+
+### Dashboard-only sharing
+
+Link management requires a signed-in dashboard session without API bearer authentication. POST JSON with `X-LeanHarbor: 1`. Unix times are seconds.
+
+| Request | Result |
+| --- | --- |
+| POST `/api/share` with `{"run_id":"…","hours":24}` | `id`, `expires`, `path`, `badge_path`. URLs are shown only once. Integer hours from 1 to 720, up to 32 active links per run |
+| GET `/api/shares/{run_id}` | `shares` array containing management IDs, creation and expiry times |
+| POST `/api/revoke` with `{"run_id":"…","id":"…"}` | `{"ok":true}` invalidates both URLs |
+| GET `/s/{secret}` or `/s/{secret}/badge.svg` | Anonymous, fixed redacted HTML or SVG. Invalid, expired, revoked or deleted snapshots return 404 |
+
+The share routes do not accept scope overrides. Deleting the original attempt also removes its evidence and links. Pausing or removing monitoring retains history and existing links.

@@ -820,3 +820,40 @@ form p,.error:not(:empty){margin-top:16px}
 .timeTrack::-webkit-meter-bar{height:6px;border:none;border-radius:4px;background:var(--track)}
 .timeTrack::-webkit-meter-optimum-value{border-radius:4px;background:var(--brand)}
 .timeTrack::-moz-meter-bar{border-radius:4px;background:var(--brand)}
+
+/* Offline reports and expiring read-only links */
+#reportDialog{width:min(590px,95vw);max-height:93dvh;overflow:auto;padding:18px 24px}
+#reportIdentity,#reportDialog p,#activeShares{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+#reportIdentity{margin-top:4px}
+#reportDialog section{border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
+#reportDialog h3{font-size:16px;margin:0 0 8px}
+.redactOption,.shareHeading,.shareRow,#reportFormats,#newShare>div{display:flex;align-items:center;gap:8px}
+.redactOption{font-weight:550;font-size:13px;margin-bottom:5px}
+#redactReport{width:16px;height:16px;accent-color:var(--brand);margin:0}
+#reportFormats{display:grid;grid-template-columns:repeat(4,1fr);margin-top:12px}
+#reportDialog button{font-size:13px;padding:7px 9px}
+#rawReport{font-size:13px;margin-top:12px}
+#rawReport summary{cursor:pointer;color:var(--muted)}
+#rawReport p,#reportDialog .error:not(:empty),#reportDialog p.danger{color:var(--danger);margin:7px 0}
+#shareForm{display:grid;grid-template-columns:auto minmax(70px,100px) 1fr;align-items:center;gap:10px;margin:12px 0 0;padding:0}
+#shareForm label{margin:0}
+#shareHours,#newShare input{padding:7px 9px}
+#createShare{justify-self:end}
+#newShare{background:var(--tint);padding:12px;border-radius:10px;font-size:13px;margin:12px 0}
+#newShare>div{margin-top:8px}
+#newShare label{flex:none;width:3.6em}
+#newShare strong,#reportDialog #shareCopied{color:var(--brand)}
+#shareCopied:not(:empty){margin-top:6px}
+.shareHeading,.shareRow{justify-content:space-between;font-size:13px}
+.shareHeading{margin:12px 0 3px}
+.shareRow{border-top:1px solid var(--line);padding:7px 0}
+.shareRow b{color:var(--ink);margin-right:10px}
+@media(max-width:580px){
+ #reportDialog{padding:14px}
+ #reportFormats{grid-template-columns:repeat(2,1fr)}
+ #shareForm{grid-template-columns:1fr auto;gap:5px 10px}
+ #shareForm label{grid-column:1/-1}
+ #createShare{width:100%}
+ .shareRow .createdAt{display:block}
+ #newShare{padding:10px}
+}

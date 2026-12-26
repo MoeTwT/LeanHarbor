@@ -1062,6 +1062,7 @@ function resetHistory() {
   showPage('workspace');
   clearPlan=null;
   $('clearDialog').close();
+  $('reportDialog').close();
   $('runDetail').close();
   $('compareDialog').close();
   historyRuns=[];
@@ -1884,7 +1885,7 @@ function renderRun(run) {
     '<span>'+tr('耗时','Duration')+' '+duration(run.duration_ms)+'</span><span>'+esc(attemptLabel(run.attempt))+'</span><span>'+esc(stage)+'</span>'+(scope?'<span class="modeScope">'+esc(scope)+'</span>':'')+'</div>';
   $('runFailure').hidden=!run.failure || run.state!=='FAIL';
   if(!$('runFailure').hidden) $('runFailure').innerHTML=failureMarkup(run);
-  $('exportReport').disabled=!!exporting;
+  $('openReports').disabled=run.state==='RUNNING' || !run.finished;
   $('runBody').hidden=false;
   historicalLog();
   renderExecution($('runExecution'),run);
@@ -1909,10 +1910,10 @@ async function loadRun(id) {
     $('runError').textContent=tr('读取验证详情失败 · ','Could not load run details · ')+err.message;
   }
 }
-function downloadReport(data,extension,type) {
+function downloadReport(data,extension,type,redacted=false) {
   const url=URL.createObjectURL(new Blob([data],{type}));
   const link=document.createElement('a');
-  link.href=url; link.download=detailRun.repo.replace('/','-')+'-'+short(detailRun.sha)+'-'+detailRun.id+'.'+extension;
+  link.href=url; link.download=(redacted?'LeanHarbor-redacted':detailRun.repo.replace('/','-')+'-'+short(detailRun.sha)+'-'+detailRun.id)+'.'+extension;
   link.click(); setTimeout(()=>URL.revokeObjectURL(url),2000);
 }
 $('openDiagnostics').onclick=$('meta').onclick=$('historyList').onclick=e=>{
@@ -1925,7 +1926,7 @@ $('openDiagnostics').onclick=$('meta').onclick=$('historyList').onclick=e=>{
   $('runAuditProgress').hidden=true;
   $('runBody').hidden=true; $('runError').hidden=true;
   $('diagnosticsTab').textContent=tr('问题定位','Diagnostics');
-  $('exportReport').disabled=true; toggle($('historicalErrors'),false);
+  $('openReports').disabled=true; toggle($('historicalErrors'),false);
   showSection(button.dataset.target||'log');
   $('runDetail').showModal(); $('runDetail').scrollTop=0; loadRun(button.dataset.run);
 };
@@ -1933,28 +1934,149 @@ $('closeDetail').onclick=()=>$('runDetail').close();
 $('runDetail').onclose=()=>{
   clearTimeout(detailTimer); detailSeq++; detailRun=null;
   closeTheorems();
-  exporting=null;
+  $('reportDialog').close();
   delete $('diagnosticsSection')._renderedIssues;
   for(const id of ['runTitle','runMeta','historyLogs','diagnosticsSection','auditSection']) $(id).textContent='';
 };
-let exporting;
-$('exportReport').onclick=async()=>{
-  const run=detailRun;
+// The server returns bearer URLs only on creation. Keep them in the open dialog only.
+let reportRun, shareBusy=false, exporting;
+const reporting=run=>reportRun===run && $('reportDialog').open;
+function clearShare() {
+  $('newShare').hidden=true;
+  delete $('newShare').dataset.id;
+  $('reportUrl').value=$('badgeUrl').value=$('shareCopied').textContent='';
+}
+function redactHint() {
+  const safe=$('redactReport').checked;
+  $('redactHint').classList.toggle('danger',!safe);
+  $('redactHint').textContent=safe
+    ?tr('仅导出汇总数据，隐藏仓库、提交和定理名称。','Summary only. Hides repository, commit and theorem names.')
+    :tr('报告可能包含仓库、定理声明和依赖清单，请仅交给可信审阅者。','May include the repository, statements and dependencies. Send only to trusted reviewers.');
+}
+$('redactReport').onchange=redactHint;
+$('openReports').onclick=()=>{
+  if(!detailRun || detailRun.state==='RUNNING' || !detailRun.finished) return;
+  reportRun={...detailRun};
+  $('reportIdentity').textContent=[reportRun.repo,reportRun.branch,short(reportRun.sha),attemptLabel(reportRun.attempt)].join(' · ');
+  $('redactReport').checked=true; redactHint();
+  $('rawReport').open=false;
+  $('shareHours').value=24;
+  $('activeShares').textContent=tr('正在读取…','Loading…');
+  $('shareError').textContent=$('exportError').textContent='';
+  $('reportDialog').showModal(); $('reportDialog').scrollTop=0;
+  updateShares();
+};
+$('closeReports').onclick=()=>$('reportDialog').close();
+$('reportDialog').onclose=()=>{
+  clearShare();
+  $('reportIdentity').textContent=$('activeShares').textContent='';
+  reportRun=exporting=null;
+  shareBusy=false;
+  setExportBusy(false);
+};
+function setExportBusy(busy) {
+  for(const button of document.querySelectorAll('#reportFormats button, #exportReport')) button.disabled=busy;
+}
+async function exportFile(format) {
+  const run=reportRun;
   if(!run || exporting) return;
   exporting=run;
-  $('exportReport').disabled=true;
-  $('runError').hidden=true;
+  setExportBusy(true);
+  $('exportError').textContent='';
   try {
-    const full=await getJSON('/'+encodeURIComponent(run.id),60000);
-    if(exporting!==run || detailRun?.id!==run.id || !$('runDetail').open) return;
-    if(full.id!==run.id || full.sha!==run.sha) throw Error(tr('记录已变化，请重新打开。','Run changed. Reopen the report.'));
-    downloadReport(JSON.stringify(full,null,2),'json','application/json');
+    if(format==='raw') {
+      const full=await getJSON('/'+encodeURIComponent(run.id),60000);
+      if(!reporting(run)) return;
+      if(full.id!==run.id || full.sha!==run.sha) throw Error(tr('记录已变化，请重新打开。','Run changed. Reopen the report.'));
+      downloadReport(JSON.stringify(full,null,2),'json','application/json');
+      return;
+    }
+    const redacted=$('redactReport').checked;
+    const options=new URLSearchParams({format,redacted:redacted?'1':'0'});
+    const response=await fetch('/api/export/'+encodeURIComponent(run.id)+'?'+options,{signal:AbortSignal.timeout(60000)});
+    if(response.status===401) return lock(tr('登录已过期，请重新登录','Session expired. Sign in again.'));
+    if(!response.ok) throw Error(localizeError((await response.json()).error));
+    const data=await response.blob();
+    if(reporting(run)) downloadReport(data,format,data.type,redacted || format==='svg');
   } catch(err) {
-    if(exporting!==run || detailRun?.id!==run.id || !$('runDetail').open) return;
-    $('runError').textContent=tr('导出报告失败 · ','Could not export report · ')+err.message;
-    $('runError').hidden=false;
+    if(reporting(run)) $('exportError').textContent=tr('导出报告失败 · ','Could not export report · ')+err.message;
   } finally {
-    if(exporting===run) { exporting=null; $('exportReport').disabled=false; }
+    if(exporting===run) { exporting=null; setExportBusy(false); }
+  }
+}
+$('exportReport').onclick=()=>exportFile('raw');
+$('reportFormats').onclick=event=>{
+  const button=event.target.closest('[data-format]');
+  if(button) exportFile(button.dataset.format);
+};
+function showShares(items) {
+  $('activeShares').innerHTML=items.map(item=>
+    '<div class="shareRow"><div><b>'+esc(short(item.id))+'</b><span class="createdAt">'+tr('创建于 ','Created ')+localTime(item.created)+'</span>'+
+    '<br>'+tr('到期时间 ','Expires ')+localTime(item.expires)+'</div>'+
+    '<button class="outline danger" data-revoke="'+esc(item.id)+'">'+tr('撤销','Revoke')+'</button></div>'
+  ).join('')||tr('暂无有效链接','No active links');
+  if(!items.some(item=>item.id===$('newShare').dataset.id)) clearShare();
+}
+async function updateShares(action,id) {
+  const run=reportRun;
+  if(!run || shareBusy) return;
+  shareBusy=true;
+  $('shareError').textContent='';
+  const busy=value=>{
+    for(const btn of document.querySelectorAll('#shareForm button,#activeShares button,#reloadShares')) btn.disabled=value;
+  };
+  busy(true);
+  try {
+    if(action==='share') {
+      const item=await post('share',{run_id:run.id,hours:Number($('shareHours').value)});
+      if(!reporting(run)) return;
+      clearShare();
+      $('newShare').dataset.id=item.id;
+      $('reportUrl').value=new URL(item.path,location.origin).href;
+      $('badgeUrl').value=new URL(item.badge_path,location.origin).href;
+      $('newShare').hidden=false;
+    } else if(action==='revoke') {
+      await post('revoke',{run_id:run.id,id});
+      if(!reporting(run)) return;
+      if($('newShare').dataset.id===id) clearShare();
+    }
+    const response=await fetch('/api/shares/'+encodeURIComponent(run.id),{signal:AbortSignal.timeout(12000)});
+    if(response.status===401) return lock(tr('登录已过期，请重新登录','Session expired. Sign in again.'));
+    const data=await response.json();
+    if(!response.ok) throw Error(localizeError(data.error));
+    if(reporting(run)) showShares(data.shares);
+  } catch(err) {
+    if(reporting(run)) {
+      $('activeShares').textContent='';
+      $('shareError').textContent=tr('无法更新分享 · ','Could not update sharing · ')+err.message;
+    }
+  } finally {
+    if(reporting(run)) { shareBusy=false; busy(false); }
+  }
+}
+$('shareForm').onsubmit=event=>{
+  event.preventDefault();
+  if(!$('newShare').hidden && !confirm(tr('新链接将替换当前显示的链接，原链接仍然有效。继续吗？','A new link will replace the displayed link. The old link will still work. Continue?'))) return;
+  updateShares('share');
+};
+$('reloadShares').onclick=()=>updateShares();
+$('activeShares').onclick=event=>{
+  const button=event.target.closest('[data-revoke]');
+  if(button && confirm(tr('立即停用该报告和徽章的链接？','Disable this report link and its badge now?'))) updateShares('revoke',button.dataset.revoke);
+};
+$('newShare').onclick=async event=>{
+  const button=event.target.closest('[data-copy]');
+  if(!button) return;
+  const field=$(button.dataset.copy);
+  try {
+    try { await navigator.clipboard.writeText(field.value); }
+    catch {
+      field.select();
+      if(!document.execCommand('copy')) throw Error();
+    }
+    $('shareCopied').textContent=tr('链接已复制','Link copied');
+  } catch {
+    $('shareCopied').textContent=tr('请选择链接并手动复制。','Select the link and copy it manually.');
   }
 };
 $('saveLog').onclick=()=>downloadReport(detailRun.log||'','log','text/plain');

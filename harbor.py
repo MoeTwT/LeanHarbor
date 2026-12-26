@@ -20,6 +20,7 @@ import threading
 import time
 
 import audit
+import evidence
 import scheduling
 import checks
 import credentials
@@ -206,6 +207,8 @@ def check_branch(branch):
 
 class Harbor:
     def __init__(self, env, mirror_root=Path("/mirror"), data_root=Path("/data")):
+        digest = env.get("LEANHARBOR_IMAGE_DIGEST", "")
+        self.image_digest = digest if re.fullmatch("sha256:[a-f0-9]{64}", digest) else None
         self.repo = env.get("REPO", "")
         self.branch = env.get("BRANCH", "main")
         if (self.repo == "OWNER/REPO"
@@ -475,6 +478,7 @@ class Harbor:
         self.dependencies_info = versions.inspect_work(self.work) | {"sha": sha}
         if self.run_id and not self.upgrade_target:
             self.journal.dependencies(self.run_id, self.dependencies_info)
+            self.journal.save_evidence(self.run_id, evidence.capture(self, self.work))
 
     def build(self, sha):
         options = self.job_options
@@ -805,6 +809,7 @@ class Harbor:
         log("START", self.repo, self.branch, sha, "attempt", self.attempts)
         original_work = self.work
         try:
+            self.journal.save_evidence(self.run_id, evidence.capture(self))
             options = self.job_options
             self.append(f"[Run] Mode {options['mode']} | targets {options['targets'] or 'default'}"
                         f" | strict {options['strict']} | replay {options['leanchecker']}"

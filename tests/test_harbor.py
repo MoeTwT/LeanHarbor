@@ -114,6 +114,38 @@ class TestHarbor(unittest.TestCase):
         self.assertIn("Inspect.lean", fresh["log"])
         self.assertIn("$ lake env leanchecker", fresh["log"])
 
+    @unittest.skipUnless(os.getenv("TEST_AUDIT_TOOLCHAIN"), "requires Lean with leanchecker")
+    def test_report_rebuild_in_clean_directory(self):
+        import proof_guard
+        import reports
+        from harbor import run as run_git
+        pin = os.environ["TEST_AUDIT_TOOLCHAIN"]
+        (self.remote / "lean-toolchain").write_text(pin+"\n")
+        self.h.verify_mode = "paper"
+        self.h.proof_settings = proof_guard.settings(dict(main_theorems="demo", coverage_policy="all"))
+        sha = self.push()
+        self.assertTrue(self.h.verify_once())
+        run = self.h.journal.detail(self.h.run_id)
+        self.assertEqual(run["state"], "PASS", run["log"])
+        run["evidence"] = self.h.journal.evidence(run["id"])
+        body = reports.render(run, "json")
+        private = json.loads(body)["report"]
+        self.assertEqual(private["environment"]["manifest_status"], "complete")
+        self.assertEqual(private["environment"]["toolchain"], pin)
+        self.assertEqual(private["statements"][0]["name"], "demo")
+        self.assertIn("2", private["statements"][0]["type"])
+        self.assertEqual(private["summary"]["kernel_replay"], "passed")
+        self.assertEqual(private["run"]["sha"], sha)
+        # GIT_ALLOW_PROTOCOL=file and the local Git rewrite keep this test offline.
+        review = self.root / "review"
+        review.mkdir()
+        (review / "report.json").write_bytes(body)
+        script = "\n".join(private["commands"])
+        self.assertIn("lake env leanchecker", script)
+        result = subprocess.run(["bash", "-c", script], cwd=review, capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(run_git("git", "rev-parse", "HEAD", cwd=review / "leanharbor-review", capture=True), sha)
+
     def add_pair(self):
         (self.remote / "lean-toolchain").write_text("leanprover/lean4:v4.18.0\n")
         with (self.remote / "lakefile.toml").open("a") as out:

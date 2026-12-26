@@ -1,5 +1,6 @@
 """Private LAN dashboard. Only this service can modify the project registry."""
 from collections import deque
+import hashlib
 import hmac
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +23,8 @@ import failure
 import proof_guard
 import proof_diff
 import scheduling
+import sharing
+import reports
 import theorem_browser
 import versions
 from harbor import record, valid_duration, LIMIT_RANGES, MIRROR_ROOT, REGISTRY, from_project, projects, read, update_pending
@@ -482,14 +485,24 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(10)
 
-    def respond(self, status, data, mime="application/json", cookie=None):
+    def respond(self, status, data, mime="application/json", cookie=None, *, document=False,
+                filename=None, redacted=False):
         body = data if isinstance(data, bytes) else json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.send_header("Referrer-Policy", "no-referrer")
+        policy = ("default-src 'none'; style-src 'unsafe-inline'; sandbox; form-action 'none'"
+                  if document else "default-src 'self'; form-action 'self'")
+        self.send_header("Content-Security-Policy", policy + "; frame-ancestors 'none'; base-uri 'none'")
+        if document:
+            self.send_header("X-Robots-Tag", "noindex, nofollow, noarchive")
+            self.send_header("X-Content-SHA256", hashlib.sha256(body).hexdigest())
+            self.send_header("X-LeanHarbor-Redacted", "1" if redacted else "0")
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         if cookie:
             self.send_header("Set-Cookie", cookie + "; HttpOnly; Path=/; SameSite=Strict")
         self.end_headers()
@@ -507,8 +520,37 @@ class Handler(BaseHTTPRequestHandler):
         return len(API_TOKEN) >= 32 and hmac.compare_digest(
             value.encode(), ("Bearer " + API_TOKEN).encode())
 
+    def export(self, run_id, query):
+        fields = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
+        if set(fields) - {"format", "redacted"} or any(len(v) != 1 for v in fields.values()):
+            raise ValueError("Invalid report parameters")
+        fmt, scope = fields.get("format", ["html"])[0], fields.get("redacted", ["1"])[0]
+        types = {"html": "text/html", "md": "text/markdown", "json": "application/json", "svg": "image/svg+xml"}
+        if fmt not in types or scope not in ("0", "1"):
+            raise ValueError("Invalid report parameters")
+        journal = Journal()
+        run = sharing.terminal(journal, run_id)
+        if not run:
+            return self.respond(404, {"error": "Record not found"})
+        redacted = scope == "1"
+        if not redacted:
+            run["evidence"] = journal.evidence(run_id)
+        body = reports.render(run, fmt, redacted=redacted)
+        label = "redacted" if redacted else run_id
+        return self.respond(200, body, types[fmt], document=True, redacted=redacted,
+                            filename=f"LeanHarbor-{label}.{fmt}")
+
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path.startswith("/s/"):
+            match = re.fullmatch(r"/s/([a-zA-Z0-9_-]{43})(/badge\.svg)?", url.path)
+            if match and not url.query:
+                badge = bool(match[2])
+                body = sharing.resolve(Journal(), match[1], badge)
+                if body:
+                    return self.respond(200, body, "image/svg+xml" if badge else "text/html",
+                                        document=True, redacted=True)
+            return self.respond(404, {"error": "Link unavailable"})
         assets = {"/": ("index.html", "text/html"), "/ui.css": ("ui.css", "text/css"),
                   "/theme.js": ("theme.js", "text/javascript"),
                   "/i18n.js": ("i18n.js", "text/javascript"),
@@ -527,6 +569,12 @@ class Handler(BaseHTTPRequestHandler):
                 result = dashboard(params.get("id", ""))
             elif url.path == "/api/queue":
                 result = queue_status(params.get("id"))
+            elif url.path.startswith("/api/export/"):
+                return self.export(url.path.removeprefix("/api/export/"), url.query)
+            elif url.path.startswith("/api/shares/"):
+                if self.bearer() or not self.authenticated():
+                    return self.respond(403, {"error": "Dashboard session required"})
+                result = sharing.active(Journal(), url.path.removeprefix("/api/shares/"))
             elif url.path == "/api/compare":
                 result = compare_page(url.query)
             elif url.path == "/api/theorems":
@@ -545,6 +593,8 @@ class Handler(BaseHTTPRequestHandler):
             if result is None:
                 return self.respond(404, {"error": "Record not found"})
             self.respond(200, result)
+        except sharing.NotFinished as exc:
+            self.respond(409, {"error": str(exc)})
         except ValueError as exc:
             self.respond(400, {"error": str(exc)})
 
@@ -600,6 +650,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(401, {"error": "Authentication required"})
                 if self.path in ("/api/history/preview", "/api/history/clear"):
                     return self.history_cleanup(data)
+                if self.path in ("/api/share", "/api/revoke"):
+                    if self.bearer():
+                        return self.respond(403, {"error": "Dashboard session required"})
+                    action = sharing.create if self.path == "/api/share" else sharing.revoke
+                    result = action(Journal(), data)
+                    if not result:
+                        return self.respond(404, {"error": "Record not found"})
+                    return self.respond(200, result)
                 if self.path == "/api/baseline":
                     if self.bearer():
                         return self.respond(403, {"error": "Use a dashboard session without an API token"})
@@ -623,10 +681,15 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, result)
         except OSError:
             self.respond(500, {"error": "配置或凭据写入失败，请检查 registry 和 credentials 数据卷的挂载与权限。"})
+        except sharing.NotFinished as exc:
+            self.respond(409, {"error": str(exc)})
         except (ValueError, RecursionError) as exc:
             self.respond(400, {"error": str(exc)})
 
     def log_message(self, fmt, *args):
+        # Never log a bearer URL, including failed, expired or malformed requests.
+        if "/s/" in getattr(self, "requestline", "") or any("/s/" in str(a) for a in args):
+            return
         if args and len(args) > 1 and str(args[1]) != "200":
             super().log_message(fmt, *args)
 

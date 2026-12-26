@@ -46,3 +46,9 @@ with access to that journal. These reports are for trusted development and
 can be modified by build code. Keep the database on a local filesystem with
 working SQLite locks. Back it up while services are stopped. Deleting a project
 from the dashboard does not erase its stored diagnostics or repository copies.
+
+## Reports and links
+
+Treat a private export as confidential. It can include repository and dependency names, the manifest, theorem statements, custom checks and detailed settings. Automatic filtering cannot detect every secret. Review before distributing. Run instructions only for trusted commits in an isolated environment. The file and payload hashes detect changes when compared to a trusted copy. They provide no signature or independent attestation.
+
+Read-only URLs are bearer secrets. The service stores a hash of the random secret and a fixed anonymous summary and badge. The management ID is separate. A holder of either URL can derive the other. Redaction removes identifying fields but unusual counts may still identify a project. Use HTTPS, suppress request paths in reverse proxy logs, and avoid forwarding links through public proxies or badge caches. Never publish the dashboard port to share a badge. Revocation, expiry and history deletion stop future retrieval at the source. They cannot recall screenshots, cached responses or downloaded files.

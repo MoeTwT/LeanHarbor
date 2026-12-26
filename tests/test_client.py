@@ -1,4 +1,5 @@
 """End-to-end stdio and CLI tests against a loopback API, with no GitHub or NAS."""
+import hashlib
 import json
 import os
 import subprocess
@@ -40,6 +41,14 @@ class LocalAPI(BaseHTTPRequestHandler):
             code, result = 404, {"error": "Record not found"}
         else:
             code, result = 200, self.server.replies[url.path]
+        if isinstance(result, tuple):
+            status, data, headers = result
+            self.send_response(status)
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(data)
+            return
         self.send_response(code)
         self.end_headers()
         self.wfile.write(json.dumps(result).encode())
@@ -274,6 +283,70 @@ class TestClient(unittest.TestCase):
         self.api.replies["/api/compare"] = valid
         self.assertEqual(Client().compare(base, head), valid)
 
+    def test_export_cli_and_read_only_mcp(self):
+        rid = "fa" * 16
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / "proof.html"
+        route = "/api/export/" + rid
+        data = "<html>证明</html>".encode() * 10000
+        checksum = hashlib.sha256(data).hexdigest()
+        headers = {"Content-Type": "text/html; charset=utf-8", "X-Content-SHA256": checksum,
+                   "X-LeanHarbor-Redacted": "0"}
+        self.api.replies[route] = 200, data, headers
+        result = self.cli("export", rid, "--format", "html", "--output", str(path))
+        self.assertEqual(path.read_bytes(), data)
+        if os.name != "nt":
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(result.stdout)["sha256"], checksum)
+        self.assertEqual(self.api.calls[-1], ("GET", route, {"format": ["html"], "redacted": ["0"]}, None))
+        with self.assertRaisesRegex(ClientError, "--format html --output report.html"):
+            execute("export", {"id": rid, "format": "html", "redacted": False}, mcp=True)
+        data = b'{"count":4}'
+        headers.update({"Content-Type": "application/json", "X-Content-SHA256": hashlib.sha256(data).hexdigest(),
+                        "X-LeanHarbor-Redacted": "1"})
+        self.api.replies[route] = 200, data, headers
+        wire = {"id": 1, "jsonrpc": "2.0", "method": "tools/call",
+                "params": {"name": "leanharbor_export", "arguments": {"id": rid}}}
+        reply = json.loads(self.cli("mcp", payload=json.dumps(wire)).stdout)["result"]
+        self.assertFalse(reply["isError"])
+        value = json.loads(reply["content"][0]["text"])
+        self.assertTrue(value["redacted"])
+        self.assertEqual(value["content"], data.decode())
+        self.assertEqual(self.api.calls[-1][2], {"format": ["json"], "redacted": ["1"]})
+        self.assertIn("already exists", self.cli("export", rid, "--redacted", "-o", str(path), code=2).stderr)
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), checksum)
+        if os.name != "nt":
+            link = root / "link"
+            link.symlink_to(root / "missing")
+            self.cli("export", rid, "--redacted", "-o", str(link), code=2)
+            self.assertTrue(link.is_symlink())
+            self.assertFalse(link.exists())
+
+    def test_export_refuses_invalid_or_unverified_results(self):
+        rid = "be" * 16
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / "result.md"
+        for args in ({"id": "../state"}, {"id": rid, "format": "pdf"},
+                     {"id": rid, "redacted": 1}, {"id": rid, "output": str(path)}):
+            with self.assertRaises(ClientError):
+                execute("export", args, mcp=True)
+        self.assertFalse(self.api.calls)
+        with self.assertRaisesRegex(ClientError, "0.9.0"):
+            Client().export(rid)
+        route = "/api/export/" + rid
+        data = b"confidential"
+        headers = {"Content-Type": "text/markdown", "X-Content-SHA256": hashlib.sha256(data).hexdigest(),
+                   "X-LeanHarbor-Redacted": "1"}
+        for status, fields, cause in ((409, {}, "completed"), (302, {}, "Redirect refused"),
+                                      (200, {"X-Content-SHA256": "a"*64}, "SHA-256 mismatch"),
+                                      (200, {"X-Content-SHA256": ""}, "invalid export SHA"),
+                                      (200, {"X-LeanHarbor-Redacted": "0"}, "redaction"),
+                                      (200, {"Content-Type": "text/html"}, "type")):
+            self.api.replies[route] = status, data, headers | fields
+            with self.subTest(cause=cause), self.assertRaisesRegex(ClientError, cause):
+                Client().export(rid, "md", output=path)
+            self.assertEqual(list(root.iterdir()), [])
+
     def test_queue_modes_and_cancelled_ticket(self):
         self.api.replies["/api/queue"] = {"jobs": []}
         self.assertEqual(json.loads(self.cli("queue", "a"*20).stdout), {"jobs": []})
@@ -356,7 +429,7 @@ class TestClient(unittest.TestCase):
 
     def test_about_mcp_and_older_server(self):
         old = json.loads(self.cli("about").stdout)
-        self.assertEqual(old["client_version"], "0.8.0")
+        self.assertEqual(old["client_version"], "0.9.0")
         self.assertIsNone(old["version"])
         self.assertIsNone(old["update_available"])
         about = {"version": "0.5.4", "latest": "0.5.3", "update_available": False,
@@ -366,7 +439,7 @@ class TestClient(unittest.TestCase):
                    "params": {"name": "leanharbor_about"}}
         response = json.loads(self.cli("mcp", payload=json.dumps(message) + "\n").stdout)["result"]
         self.assertFalse(response["isError"])
-        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "0.8.0"})
+        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "0.9.0"})
         self.assertEqual(self.api.calls, [("GET", "/api/state", {}, None)] * 2)
 
     def test_versions_filters_and_selected_trial_over_mcp(self):
@@ -518,9 +591,14 @@ class TestClient(unittest.TestCase):
         replies = [json.loads(line) for line in self.cli("mcp", payload=wire).stdout.splitlines()]
         self.assertEqual([x["id"] for x in replies], [1, 2, 3, 4, 5])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.8.0")
+        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.9.0")
         tools = {t["name"]: t for t in replies[1]["result"]["tools"]}
-        self.assertEqual(len(tools), 10)
+        self.assertEqual(len(tools), 11)
+        export = tools["leanharbor_export"]
+        self.assertTrue(export["annotations"]["readOnlyHint"])
+        self.assertFalse(export["annotations"]["openWorldHint"])
+        self.assertEqual(export["inputSchema"]["required"], ["id"])
+        self.assertNotIn("output", export["inputSchema"]["properties"])
         compare = tools["leanharbor_compare"]
         self.assertTrue(compare["annotations"]["readOnlyHint"])
         self.assertFalse(compare["annotations"]["openWorldHint"])
@@ -602,3 +680,14 @@ class TestClientDashboard(unittest.TestCase):
         self.assertEqual(result["state"], "PASS")
         self.assertEqual(result["report"]["id"], automatic["id"])
         self.assertIsNone(result["request"])
+
+        # The export must describe the exact historical run, not the latest tip.
+        full = client.export(history["runs"][0]["id"], redacted=False)
+        self.assertEqual(json.loads(full["content"])["report"]["run"]["sha"], earlier)
+        for fmt in ("html", "md", "json", "svg"):
+            with self.subTest(format=fmt):
+                doc = client.export(automatic["id"], fmt)
+                self.assertNotIn(env["REPO"], doc["content"])
+                self.assertNotIn(automatic["sha"], doc["content"])
+                self.assertTrue(doc["content"])
+                self.assertEqual(hashlib.sha256(doc["content"].encode()).hexdigest(), doc["sha256"])

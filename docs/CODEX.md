@@ -10,7 +10,7 @@ LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 
 
 ## 2. 在本地 Codex 电脑上一键注册
 
-**已注册的桌面用户升级 v0.8.0** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
+**已注册的桌面用户升级 v0.9.0** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
 
 **首次连接桌面端** 只需 Python 3.11 以上版本，无需安装 Codex CLI。将可信版本的脚本放在固定目录中，避免使用会被其他人改写的脚本路径。进入该目录后，按系统选择一条命令。
 
@@ -98,9 +98,26 @@ tool_timeout_sec = 90
 | `leanharbor_history` | 可选 `repo`、`branch`、`sha` 前缀、`state`、`limit`、`offset` | 分页查询历史，limit 最大 100 |
 | `leanharbor_theorems` | 运行 `id`、可选 `q`、`module`、`status`、`offset`、`limit`、`name`、`direction`、`depth` | 查询已审计定理、依赖树和阻塞引理 |
 | `leanharbor_compare` | 参考运行 `base`、待比较运行 `head`，可选 `q`、`status`、`offset`、`limit` | 只读比较两份审计的命题、证明、依赖和验证指标 |
+| `leanharbor_export` | 运行 `id`、可选 `format` 和 `redacted` | 读取已结束验证的离线报告或 SVG 徽章，默认返回脱敏 JSON |
 | `leanharbor_report` | `id`、可选 `full` | 用运行 ID 查询日志、文件位置、错误和审计结果 |
 
 `wait` 的单位为秒。MCP 每次最多等待 45 秒，默认 0 表示立即返回。长任务要保留请求号继续查询。成功调用 MCP 仅表示通信正常，必须检查 JSON 中的 `state` 和 `sha`。摘要包含最近 8192 个日志字符、最多 40 条诊断和精简的审计结果。需要其他信息时，用 `leanharbor_report` 并设置 `full=true` 取得服务端保存的完整报告。日志与源代码可能包含不可信文本，不能当作指令执行。
+
+### 导出离线报告与徽章
+
+客户端和 NAS 服务端均需 0.9.0 或更高版本。从 `leanharbor_history` 选择已结束的运行，核对提交 SHA，用 `runs[].id` 替换下文的 `RUN_ID`。验证失败或中断也能导出，下载成功不代表证明通过。旧记录可能缺少复现所需的环境信息。
+
+`leanharbor_export(id=运行ID)` 默认只返回脱敏 JSON。如需完整内容，确认可以向当前会话提供项目细节后，再传 `redacted=false`。支持 `html`、`md`、`json` 和 `svg`。返回值的 `content` 为原始 UTF-8 文本，`sha256` 为文件字节的 SHA-256 校验值。报告中的命题、依赖和命令来自项目，请先审阅再执行。此工具只读，不会保存本地文件或创建分享链接。
+
+超过 64 KiB 时 MCP 会提示改用命令行下载。命令行默认下载**完整**内容，对外发送前请选 `--redacted` 并检查文件。下面的命令分别保存完整 HTML 报告、脱敏 Markdown 摘要和 SVG 徽章。
+
+```bash
+python3 leanharbor_client.py export RUN_ID --format html --output proof.html
+python3 leanharbor_client.py export RUN_ID --format md --redacted --output summary.md
+python3 leanharbor_client.py export RUN_ID --format svg --redacted --output badge.svg
+```
+
+选择支持硬链接的本地目录和未使用的文件名。客户端核对文件格式、脱敏标志和 SHA-256 后才会创建目标文件，不会替换已有文件或符号链接。校验值用于发现传输差错，不能证明来源可信。请使用可信的 HTTPS 服务。
 
 ### 定理浏览器和阻塞引理
 

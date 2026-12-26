@@ -63,6 +63,89 @@ class TestDashboard(unittest.TestCase):
         self.assertEqual(self.request("deadline", data, code=202)["revision"], 1)
         self.request("deadline", data, code=400)
 
+    def test_public_snapshots_and_private_reports(self):
+        import hashlib
+        from journal import Journal
+        from unittest.mock import patch
+        import time
+
+        self.enterContext(patch.dict(os.environ, JOURNAL_ROOT=str(self.path.parent)))
+        self.login()
+        self.request("add", {"repo": "Private/Research"})
+        worker = dashboard.from_project(dashboard.projects(self.path)[0])
+        journal, sha = worker.journal, "a"*40
+        journal.publish(worker.ident, sha, "", [(sha, "secret subject")], [])
+        rid, _, _ = journal.claim(worker, sha)
+        data = dict(run_id=rid, hours=1)
+        self.request("share", data, code=409)
+        self.request("export/" + rid, code=409)
+        journal.finish(rid, "FAIL", 123, "LOG_SECRET", None, "FAIL_SECRET")
+        journal.save_evidence(rid, {"version": "0.9.0", "toolchain": "leanprover/lean4:v4.37.1"})
+
+        def get(path, code=200, auth=None):
+            conn = http.client.HTTPConnection(*self.server.server_address, timeout=4)
+            conn.request("GET", path, headers=auth or {})
+            response = conn.getresponse()
+            body = response.read()
+            conn.close()
+            self.assertEqual(response.status, code, body[:200])
+            if code == 200:
+                self.assertEqual(response.getheader("X-Content-SHA256"), hashlib.sha256(body).hexdigest())
+                self.assertIn("sandbox", response.getheader("Content-Security-Policy"))
+                self.assertEqual(response.getheader("Referrer-Policy"), "no-referrer")
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            return body
+
+        base = "/api/export/" + rid
+        get(base, 401)
+        self.enterContext(patch.object(dashboard, "API_TOKEN", "x"*40))
+        token = {"Authorization": "Bearer " + dashboard.API_TOKEN}
+        for fmt in ("html", "md", "json", "svg"):
+            output = get(base+"?format="+fmt, auth=token)
+            for secret in (sha, rid, "Research", "LOG_SECRET", "FAIL_SECRET"):
+                self.assertNotIn(secret.encode(), output)
+        private = get(base+"?format=json&redacted=0", auth=token)
+        self.assertIn(sha.encode(), private)
+        self.assertNotIn(b"LOG_SECRET", private)
+        self.assertEqual(json.loads(private)["report"]["environment"]["version"], "0.9.0")
+        self.assertEqual(get(base+"?format=json&redacted=0", auth=token), private)
+        for bad in ("?format=js", "?redacted=false", "?redacted=0&redacted=1"):
+            get(base+bad, 400, token)
+        get("/api/shares/"+rid, 403, token)
+        self.token = dashboard.API_TOKEN
+        self.request("share", data, code=403)
+        self.token = None
+        self.request("share", data, csrf=False, code=403)
+        for bad in (0, True, "12", 721):
+            self.request("share", dict(data, hours=bad), code=400)
+        self.request("share", data | {"redacted": False}, code=400)
+        link = self.request("share", data)
+        secret = link["path"].split("/")[-1]
+        listing = self.request("shares/"+rid)["shares"]
+        self.assertEqual(listing[0]["id"], link["id"])
+        self.assertNotIn(secret, json.dumps(listing))
+        with journal.db() as db:
+            self.assertNotIn(secret, str(tuple(db.execute("SELECT * FROM shares").fetchone())))
+        self.assertEqual(get(link["path"]), get(base+"?format=html", auth=token))
+        self.assertTrue(get(link["badge_path"]).startswith(b"<svg"))
+        get(link["path"]+"?redacted=0", 404)
+        with patch.object(time, "time", return_value=link["expires"]):
+            get(link["badge_path"], 404)
+            self.assertFalse(self.request("shares/"+rid)["shares"])
+        revoke = dict(run_id=rid, id=link["id"])
+        self.request("revoke", revoke | {"run_id": "b"*32}, code=404)
+        self.request("revoke", revoke)
+        get(link["path"], 404)
+        get(link["badge_path"], 404)
+        new = self.request("share", data)
+        filters = {"sha": sha}
+        preview = journal.clear_history(filters, b"key")
+        journal.clear_history(filters, b"key", preview["token"])
+        get(new["path"], 404)
+        self.assertIsNone(Journal().evidence(rid))
+        with journal.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM shares").fetchone()[0], 0)
+
     def test_idle_verifier_memory(self):
         from harbor import record
         self.login()
@@ -116,7 +199,7 @@ class TestDashboard(unittest.TestCase):
         self.request("check-updates", {}, code=401)
         self.login()
         with patch.object(dashboard, "MIRROR_ROOT", self.path.parent):
-            self.assertEqual(self.request("state")["about"]["version"], "0.8.0")
+            self.assertEqual(self.request("state")["about"]["version"], "0.9.0")
             self.request("check-updates", {}, code=403, csrf=False)
             self.request("check-updates", {}, code=202)
             self.assertTrue(self.request("state")["about"]["checking"])

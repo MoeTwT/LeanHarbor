@@ -34,6 +34,7 @@ assert state["projects"][0]["checkpoint_mode"] == "off"
 assert state["projects"][0]["schedule"]["allowed"]
 from zoneinfo import ZoneInfo
 assert ZoneInfo("Asia/Taipei")
+assert b"reportDialog" in get("/")
 assert b"resourceSettings" in get("/")
 assert b'queueDialog' in get("/")
 assert b'runMode' in get("/ui.js")

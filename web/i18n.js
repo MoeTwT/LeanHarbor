@@ -93,7 +93,14 @@ const labels = {
   '验证中':'Running', '已中断':'Interrupted', '提交 SHA':'Commit SHA', '输入提交号前缀':'SHA prefix',
   '重置筛选':'Reset filters', '仓库与分支':'Repository and branch', '提交':'Commit',
   '开始时间':'Started', '耗时':'Duration', '尝试':'Attempt', '上一页':'Previous', '下一页':'Next',
-  '验证详情':'Run details', '导出报告':'Export report', '关闭验证详情':'Close run details',
+  '导出与分享':'Export and share', '关闭导出与分享':'Close export and sharing',
+  '离线验证报告':'Offline verification report', '脱敏导出':'Redact downloads', 'SVG 徽章':'SVG badge',
+  '原始验证记录':'Raw run data', '包含日志和项目详情，未经脱敏。':'Includes unredacted logs and project details.',
+  '下载原始 JSON':'Download raw JSON', '只读分享':'Read-only sharing',
+  '持有链接且能访问此服务器的人可查看脱敏报告和徽章。链接到期或撤销后失效。':'Anyone with the link and access to this server can view the redacted report and badge until expiry or revocation.',
+  '有效期（小时）':'Hours until expiry', '创建链接':'Create link', '链接仅显示一次，请在关闭前复制。':'These links appear only once. Copy them before closing.',
+  '报告':'Report', '徽章':'Badge', '复制报告链接':'Copy report URL', '复制徽章链接':'Copy badge URL', '有效链接':'Active links',
+  '验证详情':'Run details', '关闭验证详情':'Close run details',
   '当前只显示日志末尾，下载也仅包含这部分。':'Only the end of the log is shown and included in the download.',
   '日志开头已截断，下载仅包含保留的内容。':'The start of this log was truncated. Downloads contain only the retained text.',
   '问题定位':'Diagnostics', '证明审计':'Proof audit', '定理浏览器':'Theorems', '关闭编辑器':'Close editor',
@@ -158,6 +165,11 @@ const errorsEn = {
   '附加检查补全解释器后超过 8192 字符':'Custom checks exceed 8192 characters after adding interpreters.'
 };
 const errorsZh = {
+  'Wait for verification to finish':'请等待验证结束。',
+  'Revoke an existing link before creating another':'已达到分享上限，请先撤销一个有效链接。',
+  'Expected a lifetime of 1 to 720 hours':'有效期应为 1 至 720 小时。',
+  'Record not found':'未找到该记录。',
+  'Dashboard session required':'请登录面板后再试。',
   'Invalid schedule timezone':'调度时区无效，请填写 UTC 或 Asia/Taipei 等时区名称。',
   'Invalid schedule setting':'调度设置无效。',
   'Expected checkpoint_mode off or reuse':'请选择有效的检查点复用方式。',

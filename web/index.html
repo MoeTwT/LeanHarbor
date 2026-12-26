@@ -28,7 +28,7 @@
 </div></header>
 <section id="login" hidden>
  <img src="/harbor.svg" alt="" width="640" height="330">
- <form id="signin"><h1>登录 LeanHarbor <small>v0.8.0</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
+ <form id="signin"><h1>登录 LeanHarbor <small>v0.9.0</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
  <label>管理密码<input name="password" required type="password" placeholder="输入管理密码" autocomplete="current-password"></label>
  <div class="error" role="alert" id="loginError"></div>
  <button class="primary" data-icon="arrow">进入工作台</button></form>
@@ -216,7 +216,7 @@
   <div class="dialogHead">
    <h2 id="runTitle">验证详情</h2>
    <div class="actions">
-    <button id="exportReport" class="outline" data-icon="download">导出报告</button>
+    <button id="openReports" class="outline" data-icon="download">导出与分享</button>
     <button id="closeDetail" class="plain" aria-label="关闭验证详情" data-icon="close"></button>
    </div>
   </div>
@@ -246,6 +246,47 @@
   <section id="auditSection" hidden></section>
   <section id="theoremSection" hidden></section>
  </div>
+</dialog>
+<dialog id="reportDialog" aria-labelledby="reportTitle">
+ <div class="dialogHead">
+  <h2 id="reportTitle">导出与分享</h2>
+  <button id="closeReports" class="plain" aria-label="关闭导出与分享" data-icon="close"></button>
+ </div>
+ <div id="reportIdentity"></div>
+ <section>
+  <h3>离线验证报告</h3>
+  <label class="redactOption"><input type="checkbox" id="redactReport" checked>脱敏导出</label>
+  <p id="redactHint"></p>
+  <div id="reportFormats">
+   <button class="outline" data-format="html" data-icon="download">HTML</button>
+   <button class="outline" data-format="md" data-icon="download">Markdown</button>
+   <button class="outline" data-format="json" data-icon="download">JSON</button>
+   <button class="outline" data-format="svg" data-icon="download">SVG 徽章</button>
+  </div>
+  <details id="rawReport"><summary>原始验证记录</summary>
+   <p>包含日志和项目详情，未经脱敏。</p>
+   <button id="exportReport" class="outline" data-icon="download">下载原始 JSON</button>
+  </details>
+  <p id="exportError" class="error" role="alert"></p>
+ </section>
+ <section>
+  <h3>只读分享</h3>
+  <p>持有链接且能访问此服务器的人可查看脱敏报告和徽章。链接到期或撤销后失效。</p>
+  <form id="shareForm">
+   <label for="shareHours">有效期（小时）</label>
+   <input id="shareHours" type="number" min="1" max="720" value="24" required>
+   <button class="primary" id="createShare" data-icon="plus">创建链接</button>
+  </form>
+  <div id="newShare" hidden>
+   <strong>链接仅显示一次，请在关闭前复制。</strong>
+   <div><label for="reportUrl">报告</label><input id="reportUrl" readonly autocomplete="off"><button class="outline" data-copy="reportUrl" data-icon="copy" aria-label="复制报告链接"></button></div>
+   <div><label for="badgeUrl">徽章</label><input id="badgeUrl" readonly autocomplete="off"><button class="outline" data-copy="badgeUrl" data-icon="copy" aria-label="复制徽章链接"></button></div>
+   <p id="shareCopied" role="status"></p>
+  </div>
+  <p id="shareError" class="error" role="alert"></p>
+  <div class="shareHeading"><b>有效链接</b><button class="plain" id="reloadShares" data-icon="refresh">刷新</button></div>
+  <div id="activeShares" aria-live="polite"></div>
+ </section>
 </dialog>
 <dialog id="runDialog" aria-labelledby="startTitle"><form id="runForm">
  <div class="dialogHead"><h2 id="startTitle">立即验证</h2><code id="startSha"></code></div>

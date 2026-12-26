@@ -1,5 +1,11 @@
 # LeanHarbor milestones
 
+## 0.9.0
+
+- Export terminal attempts as offline HTML, Markdown, canonical JSON or a scoped SVG badge. Include the stored toolchain, dependency manifest, checked declarations, policy, coverage, reuse and build recipe when recorded.
+- Create expiring read-only links to a redacted report and its badge. Revoke both together or delete the source history. Journal schema 7 adds evidence and share tables. Historical data stays available with unknown evidence explicitly marked.
+- Add `leanharbor_export` and a streaming CLI download with SHA-256 checks. Upgrade the registered client and restart the MCP host.
+
 ## 0.8.0
 
 - Schedule new jobs by branch, local time window, available host memory and CPU use. Set separate day and night thread counts for builds and kernel replay. Existing projects keep their current behavior.

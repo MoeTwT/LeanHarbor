@@ -12,7 +12,7 @@ from contextlib import suppress
 from pathlib import Path
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 _CACHE = "leanharbor-releases.json"
 _APP_CACHE = "leanharbor-app.json"
 _APP_VERSION = re.compile(r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}")

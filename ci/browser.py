@@ -11,6 +11,7 @@ import time
 import dashboard as web
 import harbor
 import proof_guard
+import versions
 from theorem_lock import fingerprint_statements
 
 
@@ -26,6 +27,9 @@ def proof_runs(worker, work):
         title = "Change the bound" if changed else "Establish the bound"
         worker.journal.publish(worker.ident, sha, worker.request, [(sha, title)], [])
         run, _, _ = worker.journal.claim(worker, sha)
+        worker.journal.save_evidence(run, dict(
+            version=versions.VERSION, toolchain="leanprover/lean4:v4.37.1",
+            manifest_status="complete", manifest='{"packages":[],"name":"Arithmetic"}'))
         worker.journal.stage(run, "audit", dict(
             checkpoint_mode="reuse", resumed_from="abc12345" + "0"*24,
             reused=["audit"], checkpoints=[] if changed else ["replay"],
@@ -61,7 +65,8 @@ def proof_runs(worker, work):
             row["type_fingerprint"] = hashlib.sha256(row["type"].encode()).hexdigest()
             proof = row["name"] + (sha if row["name"] != "Arithmetic.base" else "")
             row["proof_fingerprint"] = hashlib.sha256(proof.encode()).hexdigest()
-        report = dict(statements=statements, modules=["Arithmetic"], theorems=rows,
+        report = dict(statements=statements, declarations_complete=True, unfinished_definitions=[],
+                      modules=["Arithmetic"], theorems=rows,
                       theorem_count=len(rows), unfinished_count=3 if changed else 0,
                       axioms=axioms + (["sorryAx"] if changed else []), declared_axioms=axioms,
                       stopped_early=changed, leanchecker="not_run" if changed else "passed")

@@ -66,6 +66,7 @@ services:
       <<: *source
       LEANCHECKER: "${LEANCHECKER:-auto}"
       LEAN_NUM_THREADS: "${LEAN_NUM_THREADS:-2}"
+      LEANHARBOR_IMAGE_DIGEST: "${LEANHARBOR_IMAGE_DIGEST:-}"
     volumes:
       - mirror:/mirror:ro
       - work:/data

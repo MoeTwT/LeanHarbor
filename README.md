@@ -1,12 +1,20 @@
 # LeanHarbor
 
-[Version 0.8.0](CHANGELOG.md)
+[Version 0.9.0](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
 LeanHarbor monitors trusted GitHub repositories and verifies their latest Lean 4 commits on your x86-64 Linux machine or NAS. Manage branches, trigger checks and follow Lake output in an English or Simplified Chinese dashboard. No GitHub Actions runner, webhook or public port is required.
 
 The dashboard follows your browser language. Use the language button in the header to save your choice. During setup it shows the Lean toolchain download size and Mathlib cache file counts when available. If the total is unknown, the progress bar stays indeterminate.
+
+### Review a proof outside the dashboard
+
+Open a completed attempt in History and select **Export and share**. The default summary withholds identifying details. Uncheck redaction to export a private report for a trusted reviewer. Keep its JSON as `report.json` next to the HTML or Markdown report. Review the commands and run them in an isolated, empty directory. They cover checkout, build and applicable replay. Repeat the declaration audit and policy review with the recorded LeanHarbor settings. Configure main theorems before verification to capture their statements.
+
+The verifier records the toolchain and a complete eligible Lake manifest up to 4 MiB, independently of the 100-entry dashboard preview. Missing, unsafe or oversized inputs are marked. A valid `LEANHARBOR_IMAGE_DIGEST=sha256:…` on verify records an operator-supplied digest. It is optional and never inferred from a mutable tag. Old runs cannot acquire missing evidence retroactively.
+
+A read-only link and its SVG badge show a fixed redacted snapshot of one attempt. Anyone who can reach the server and has either URL can view both. Copy the URLs on creation, set a lifetime of 1–720 hours and revoke them in History. To show a badge in a public README without exposing your NAS, download the SVG and commit it alongside the README. Replace it after the next review. See [privacy and limitations](SECURITY.md#reports-and-links).
 
 ### Running long checks on a NAS
 

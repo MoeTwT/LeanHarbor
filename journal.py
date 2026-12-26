@@ -33,6 +33,13 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS by_branch ON runs(repo,branch,started);
 CREATE INDEX IF NOT EXISTS by_commit ON runs(sha);
+CREATE TABLE IF NOT EXISTS evidence (run_id TEXT PRIMARY KEY, data BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS shares (
+    id TEXT PRIMARY KEY, run_id TEXT NOT NULL, digest TEXT UNIQUE NOT NULL,
+    created INTEGER NOT NULL, expires INTEGER NOT NULL, html BLOB NOT NULL, svg BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS active_shares ON shares(run_id,expires);
+CREATE INDEX IF NOT EXISTS share_expiry ON shares(expires);
 CREATE TABLE IF NOT EXISTS run_limits (run_id TEXT PRIMARY KEY, settings TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_dependencies (run_id TEXT PRIMARY KEY, snapshot TEXT NOT NULL);
 """
@@ -84,7 +91,7 @@ class Journal:
         conn = sqlite3.connect(self.path, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 6:
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 7:
                 # Web, sync and verify may start simultaneously. Serialize DDL and
                 # inspect columns inside the lock, including restored v1 journals.
                 conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
@@ -97,7 +104,7 @@ class Journal:
                     for name, spec in additions.items():
                         if name not in columns:
                             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {spec}")
-                conn.execute("PRAGMA user_version=6")
+                conn.execute("PRAGMA user_version=7")
                 conn.commit()
             if write:
                 conn.execute("BEGIN IMMEDIATE")
@@ -312,6 +319,16 @@ class Journal:
             db.execute("INSERT INTO run_limits VALUES(?,?)", (run_id, json.dumps(worker.limits)))
             return run_id, job["sha"], job["attempt"] + 1
 
+    def save_evidence(self, run_id, info):
+        payload = zlib.compress(json.dumps(info).encode())
+        with self.db(True) as db:
+            db.execute("INSERT OR REPLACE INTO evidence VALUES(?,?)", (run_id, payload))
+
+    def evidence(self, run_id):
+        with self.db() as db:
+            row = db.execute("SELECT data FROM evidence WHERE run_id=?", (run_id,)).fetchone()
+            return json.loads(zlib.decompress(row[0])) if row else None
+
     def dependencies(self, run_id, info):
         with self.db(True) as db:
             db.execute("INSERT OR REPLACE INTO run_dependencies VALUES(?,?)", (run_id, json.dumps(info)))
@@ -401,6 +418,8 @@ class Journal:
             db.execute("UPDATE jobs SET run_id=NULL WHERE run_id IN (SELECT id FROM selection)")
             db.execute("DELETE FROM run_limits WHERE run_id IN (SELECT id FROM selection)")
             db.execute("DELETE FROM run_dependencies WHERE run_id IN (SELECT id FROM selection)")
+            db.execute("DELETE FROM evidence WHERE run_id IN (SELECT id FROM selection)")
+            db.execute("DELETE FROM shares WHERE run_id IN (SELECT id FROM selection)")
             db.execute("DELETE FROM runs WHERE id IN (SELECT id FROM selection)")
             return {"deleted": count}
 
