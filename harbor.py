@@ -955,7 +955,7 @@ def publish_memory(reports):
             record(reports / "verifier-memory.json", "LIVE", **container_memory())
         except OSError as exc:
             log("Verifier memory unavailable", type(exc).__name__)
-        time.sleep(10)
+        time.sleep(2)
 
 
 def serve(role):

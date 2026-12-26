@@ -20,10 +20,11 @@ import checks
 import credentials
 import failure
 import proof_guard
+import theorem_browser
 import versions
 from harbor import record, valid_duration, LIMIT_RANGES, MIRROR_ROOT, REGISTRY, from_project, projects, read, update_pending
 from journal import Journal, merge_diagnostics, source_links
-from lean_diagnostics import diagnostics
+from lean_diagnostics import diagnostics, github_source_url
 
 STATIC = Path(__file__).with_name("web")
 PASSWORD = os.getenv("WEB_PASSWORD", "")
@@ -264,6 +265,62 @@ def verify_request(data):
     raise ValueError("Add this trusted repository and branch in the dashboard first")
 
 
+# Keep just one immutable graph on memory-limited NAS installations. Every lookup
+# checks the journal first, including cache hits after a history cleanup.
+_GRAPH_LOCK = threading.Lock()
+_graph = None
+
+
+def theorem_page(query):
+    global _graph
+    args = parse_qs(query, keep_blank_values=True, max_num_fields=9, errors="strict")
+    keys = {"id", "q", "module", "status", "offset", "limit", "name", "direction", "depth"}
+    if args.keys() - keys or any(len(items) != 1 for items in args.values()):
+        raise ValueError("Invalid theorem query")
+    options = {k: items[0] for k, items in args.items()}
+    run_id = options.pop("id", "")
+    if not re.fullmatch("[0-9a-f]{32}", run_id):
+        raise ValueError("Invalid run ID")
+    for field in ("offset", "limit", "depth"):
+        if field in options:
+            if not re.fullmatch("[0-9]{1,10}", options[field]):
+                raise ValueError("Invalid " + field)
+            options[field] = int(options[field])
+    if not 1 <= options.get("depth", 3) <= 6 or not 1 <= options.get("limit", 50) <= 100:
+        raise ValueError("Invalid theorem page or depth")
+    journal = Journal()
+    key = (journal.path, run_id)
+    with _GRAPH_LOCK:
+        cached = _graph is not None and _graph[0] == key
+        row = journal.audit_record(run_id, include_audit=not cached)
+        if row is None:
+            if cached:
+                _graph = None
+            return None
+        if not cached:
+            _graph = None
+            _graph = (key, theorem_browser.Index(row.pop("audit")))
+        page = _graph[1].browse(**options)
+    if selected := page.get("selected"):
+        url = github_source_url(row["repo"], row["sha"], selected.get("source"), selected.get("line"))
+        page["selected"] = dict(selected, source_url=url)
+    return row | page
+
+
+def live_memory(run, memory):
+    """Use the dashboard snapshot only for live views. Keep checker samples on disk."""
+    progress = run.get("audit_progress")
+    if run.get("state") != "RUNNING" or not progress or progress.get("phase") != "replay":
+        return
+    replay = progress.get("replay")
+    if isinstance(replay, dict):
+        snapshot = memory or {}
+        progress["replay"] = dict(replay, memory_bytes=snapshot.get("memory_bytes"),
+                                  memory_limit_bytes=snapshot.get("memory_limit_bytes"),
+                                  memory_sampled_at=snapshot.get("timestamp"),
+                                  limit_status=snapshot.get("limit_status"))
+
+
 def report(run_id):
     result = Journal().detail(run_id)
     if result:
@@ -285,6 +342,7 @@ def report(run_id):
                 if live.get("state") == "RUNNING" and live.get("stage") == result["stage"]:
                     result["audit_progress"] = live.get("audit_progress")
                     result["replay_status"] = live.get("replay_status")
+                    live_memory(result, verifier_memory())
     return result
 
 
@@ -320,7 +378,7 @@ def verifier_memory():
     if not isinstance(sample, dict) or type(sample.get("timestamp")) is not int:
         return None
     timestamp = sample["timestamp"]
-    if not 0 <= int(time.time()) - timestamp <= 35:
+    if not 0 <= int(time.time()) - timestamp <= 8:
         return None
     status = sample.get("limit_status")
     used, limit = sample.get("memory_bytes"), sample.get("memory_limit_bytes")
@@ -341,6 +399,7 @@ def dashboard(selected):
     for project in projects(REGISTRY):
         worker = from_project(project)
         result = worker.status()
+        live_memory(result["result"], memory)
         if project.get("paused"):
             result["state"] = "PAUSED"
         row = run_defaults() | project | result | proof_guard.settings(project)
@@ -418,10 +477,14 @@ class Handler(BaseHTTPRequestHandler):
                 result = dashboard(params.get("id", ""))
             elif url.path == "/api/queue":
                 result = queue_status(params.get("id"))
+            elif url.path == "/api/theorems":
+                result = theorem_page(url.query)
             elif url.path == "/api/history":
                 result = Journal().history(params)
             elif url.path.startswith("/api/history/"):
                 result = report(url.path.removeprefix("/api/history/"))
+                if params.get("summary") == "1" and result and result.get("audit"):
+                    result["audit"].pop("theorems", None)
             elif url.path.startswith("/api/requests/"):
                 result = Journal().ticket(url.path.removeprefix("/api/requests/"),
                                           resolve_run=self.headers.get("X-LeanHarbor-Resolve") == "run")

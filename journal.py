@@ -419,6 +419,20 @@ class Journal:
                     return timed(row)
         return None
 
+    def audit_record(self, run_id, *, include_audit=True):
+        """Read only theorem evidence, never inflate build logs on a browser query."""
+        fields = "id,sha,repo,branch,state" + (",audit" if include_audit else "")
+        with self.db() as db:
+            row = db.execute("SELECT " + fields + " FROM runs WHERE id=?", (run_id,)).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        if include_audit:
+            if not row["audit"]:
+                raise ValueError("No declaration audit for this run")
+            result["audit"] = json.loads(zlib.decompress(row["audit"]))
+        return result
+
     def detail(self, run_id):
         with self.db() as db:
             row = db.execute("SELECT " + FIELDS + ",log,audit,diagnostics FROM runs WHERE id=?",

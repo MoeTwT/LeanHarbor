@@ -38,9 +38,28 @@ def proof_runs(worker, work):
         axioms = ["Arithmetic.assumeBound"] if changed else []
         theorem = dict(name=name, module="Arithmetic", dependencies=[], direct_axioms=axioms,
                        axioms=axioms, unfinished=False)
-        report = dict(statements=statements, modules=["Arithmetic"], theorems=[theorem],
-                      theorem_count=1, unfinished_count=0, axioms=axioms, declared_axioms=axioms,
+        theorem.update(type=goal, source="Arithmetic.lean", line=42,
+                       dependencies=["Arithmetic.step", "Arithmetic.base"])
+        rows = [theorem]
+        for short in ("base", "step", *(f"lemma{i:02}" for i in range(25))):
+            rows.append(dict(name="Arithmetic." + short, module="Arithmetic",
+                             type="∀ n : ℕ, n ≤ n", source="Arithmetic.lean", line=5,
+                             dependencies=["Arithmetic.base"] if short == "step" else [],
+                             axioms=[], direct_axioms=[], unfinished=False))
+        if changed:
+            for short, dep in (("gap", None), ("induction", "gap"), ("conclusion", "induction")):
+                rows.append(dict(name="Aux." + short, module="Aux", type="∀ n : ℕ, 0 < n + 1",
+                                 source="Aux.lean", line=12, unfinished=True, axioms=["sorryAx"],
+                                 dependencies=["Aux." + dep] if dep else [],
+                                 direct_axioms=[] if dep else ["sorryAx"]))
+        report = dict(statements=statements, modules=["Arithmetic"], theorems=rows,
+                      theorem_count=len(rows), unfinished_count=3 if changed else 0,
+                      axioms=axioms + (["sorryAx"] if changed else []), declared_axioms=axioms,
                       stopped_early=changed, leanchecker="not_run" if changed else "passed")
+        if changed:
+            (work / "Aux.lean").touch()
+            (objects / "Aux.olean").touch()
+            report["modules"].append("Aux")
         report["policy"] = proof_guard.evaluate(work, report, worker.proof_settings, baseline)
         report["ok"] = not report["policy"]["violations"]
         assert report["ok"] != changed
@@ -69,7 +88,12 @@ def main():
         worker.run_id, worker.last, worker.attempts = worker.journal.claim(worker, sha)
         worker.started = int(time.time())
         worker.replay_status = None
-        worker.stage("build")
+        worker.stage("replay")
+        worker.progress("replay", audit_progress=dict(phase="replay", updated=worker.started,
+                        elapsed=5, replay=dict(memory_bytes=round(9.9*2**30),
+                                               memory_limit_bytes=12<<30, sampled_at=worker.started)))
+        web.verifier_memory = lambda: dict(timestamp=int(time.time()), limit_status="limited",
+                                           memory_bytes=round(9.3*2**30), memory_limit_bytes=12<<30)
         # A separate branch provides a completed failure while the queue remains live.
         web.update("add", dict(repo="Example/Arithmetic", main_theorems="Arithmetic.bound",
                                protected_definitions="Arithmetic.next", axiom_policy="main",

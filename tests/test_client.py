@@ -198,6 +198,43 @@ class TestClient(unittest.TestCase):
         self.assertEqual(policy["coverage"]["missing_count"], 48)
         self.assertEqual(len(policy["coverage"]["missing"]), 40)
 
+    def test_theorem_browser_cli_and_mcp(self):
+        run = "c" * 32
+        row = {"name": "Demo.lemma₁", "type": "∀ n : ℕ, n ≤ n", "unfinished": True}
+        result = {"id": run, "sha": SHA, "items": [row], "selected": row,
+                  "tree": {"name": row["name"], "children": []},
+                  "blockers": [{"name": row["name"], "affected_count": 2}]}
+        self.api.replies["/api/theorems"] = result
+        filters = dict(q="ℕ & ≤ + #", module="Test.A", status="main", limit=7, offset=3,
+                       name=row["name"], direction="dependents", depth=6)
+        flags = [v for k, arg in filters.items() for v in ("--" + k, str(arg))]
+        self.assertEqual(json.loads(self.cli("theorems", run, *flags).stdout), result)
+        message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": "leanharbor_theorems", "arguments": {"id": run, **filters}}}
+        response = json.loads(self.cli("mcp", payload=json.dumps(message)).stdout)["result"]
+        self.assertFalse(response["isError"])
+        self.assertEqual(json.loads(response["content"][0]["text"]), result)
+        params = {"id": [run], **{k: [str(v)] for k, v in filters.items()}}
+        self.assertEqual(self.api.calls, [("GET", "/api/theorems", params, None)] * 2)
+
+    def test_theorem_browser_rejects_invalid_queries_and_mismatched_runs(self):
+        run = "c" * 32
+        for bad in (dict(id="c"*20), dict(id="ticket"), dict(id="../state"), dict(depth=7),
+                    dict(depth=0), dict(offset=-1), dict(limit=101), dict(limit=True),
+                    dict(status="PASS"), dict(direction="bad"), dict(name="a"*4097),
+                    dict(q="a"*257), dict(module="a"*4097), dict(wait=5)):
+            with self.subTest(bad=bad), self.assertRaises(ClientError):
+                execute("theorems", {"id": run} | bad, mcp=True)
+        self.assertFalse(self.api.calls)
+        self.assertIn("0.6.3", self.cli("theorems", run, code=2).stderr)
+        self.assertEqual(self.api.calls, [("GET", "/api/theorems", {"id": [run]}, None)])
+        self.api.replies["/api/theorems"] = {"id": "a"*32, "sha": SHA}
+        with self.assertRaisesRegex(ClientError, "run ID mismatch"):
+            Client().theorems(run)
+        self.api.replies["/api/theorems"] = {"id": run, "sha": "abc"}
+        with self.assertRaisesRegex(ClientError, "SHA"):
+            Client().theorems(run)
+
     def test_queue_modes_and_cancelled_ticket(self):
         self.api.replies["/api/queue"] = {"jobs": []}
         self.assertEqual(json.loads(self.cli("queue", "a"*20).stdout), {"jobs": []})
@@ -276,7 +313,7 @@ class TestClient(unittest.TestCase):
 
     def test_about_mcp_and_older_server(self):
         old = json.loads(self.cli("about").stdout)
-        self.assertEqual(old["client_version"], "0.6.2")
+        self.assertEqual(old["client_version"], "0.6.3")
         self.assertIsNone(old["version"])
         self.assertIsNone(old["update_available"])
         about = {"version": "0.5.4", "latest": "0.5.3", "update_available": False,
@@ -286,7 +323,7 @@ class TestClient(unittest.TestCase):
                    "params": {"name": "leanharbor_about"}}
         response = json.loads(self.cli("mcp", payload=json.dumps(message) + "\n").stdout)["result"]
         self.assertFalse(response["isError"])
-        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "0.6.2"})
+        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "0.6.3"})
         self.assertEqual(self.api.calls, [("GET", "/api/state", {}, None)] * 2)
 
     def test_versions_filters_and_selected_trial_over_mcp(self):
@@ -438,9 +475,14 @@ class TestClient(unittest.TestCase):
         replies = [json.loads(line) for line in self.cli("mcp", payload=wire).stdout.splitlines()]
         self.assertEqual([x["id"] for x in replies], [1, 2, 3, 4, 5])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.6.2")
+        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.6.3")
         tools = {t["name"]: t for t in replies[1]["result"]["tools"]}
-        self.assertEqual(len(tools), 8)
+        self.assertEqual(len(tools), 9)
+        browse = tools["leanharbor_theorems"]
+        self.assertTrue(browse["annotations"]["readOnlyHint"])
+        self.assertFalse(browse["annotations"]["openWorldHint"])
+        self.assertEqual(browse["inputSchema"]["required"], ["id"])
+        self.assertIn("main", browse["inputSchema"]["properties"]["status"]["enum"])
         self.assertTrue(tools["leanharbor_about"]["annotations"]["readOnlyHint"])
         self.assertTrue(tools["leanharbor_versions"]["annotations"]["readOnlyHint"])
         self.assertIn("example/lean", replies[2]["result"]["content"][0]["text"])

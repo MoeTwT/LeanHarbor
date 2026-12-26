@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 0.6.2](CHANGELOG.md)
+[Version 0.6.3](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -143,7 +143,15 @@ With the default policy, only the tip is queued on first sync. A fast-forward en
 
 After a successful Lake build, Lean inspects compiled project modules with corresponding sources, records direct theorem edges, collects transitive axioms and flags unfinished proofs and definitions. The dashboard displays the graph and permits inspection of custom axioms. Explicit target sets use separate working directories. Nonstandard layouts, stale modules with surviving source files and files outside the build can affect coverage. A failed compilation has no declaration audit.
 
-![Inspect direct theorem dependencies and transitive axioms](docs/audit.png)
+### Find a blocking lemma
+
+In **History → Theorems**, choose a main theorem or search by name, namespace prefix, displayed type or axiom. Filter by module or proof status. Follow dependencies to see what a theorem uses, or switch to dependents to see what uses a lemma. When the source is unambiguous, its link points to the audited commit.
+
+The blocker list ranks up to 20 direct `sorryAx` users by the number of distinct other project theorems that reach each one. A theorem reached along two paths counts once. Paths follow recorded references only. Dependencies through definitions or external libraries can leave a gap unlocated. These counts do not measure mathematical progress or kernel replay.
+
+New audits store up to 4,096 characters of each rendered theorem type when available. Historical audits may lack type text, source lines or direct axiom evidence. Quick builds skip this inspection. Use the read-only `leanharbor_theorems` MCP tool for the same queries.
+
+![Theorem browser with a sample blocker and its affected theorems](docs/theorems.png)
 
 ## Local Codex and REST
 

@@ -1,5 +1,12 @@
 # LeanHarbor milestones
 
+## 0.6.3
+
+- Use one two-second verifier memory snapshot for both live dashboard readings. Preserve historical checker samples.
+- Browse audited theorems by name, displayed type, axiom, module and status. Open the exact source revision when available.
+- Follow dependencies and reverse references, inspect witnessed axiom paths and rank direct sorry users by distinct affected theorems.
+- Add read-only theorem queries to HTTP, CLI and MCP. Load paged results in the dashboard and preserve complete JSON exports. Existing history and verification rules remain compatible.
+
 ## 0.6.2
 
 - Lock main theorem types and selected definition bodies to a reviewed passing audit per branch. Show statement changes in history and keep snapshots across history cleanup.

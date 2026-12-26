@@ -10,7 +10,7 @@ LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 
 
 ## 2. 在本地 Codex 电脑上一键注册
 
-**已注册的桌面用户升级 v0.6.2** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
+**已注册的桌面用户升级 v0.6.3** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
 
 **首次连接桌面端** 只需 Python 3.11 以上版本，无需安装 Codex CLI。将可信版本的脚本放在固定目录中，避免使用会被其他人改写的脚本路径。进入该目录后，按系统选择一条命令。
 
@@ -96,9 +96,27 @@ tool_timeout_sec = 90
 | `leanharbor_verify` | `repo`、`branch`、`sha`、可选 `wait`、`mode`、`targets`、`fail_fast` | 为已推送的完整提交重新验证，返回请求号 |
 | `leanharbor_request` | `request`、可选 `sha` 和 `wait` | 按请求号或运行 ID 等待，并核对 SHA |
 | `leanharbor_history` | 可选 `repo`、`branch`、`sha` 前缀、`state`、`limit`、`offset` | 分页查询历史，limit 最大 100 |
+| `leanharbor_theorems` | 运行 `id`、可选 `q`、`module`、`status`、`offset`、`limit`、`name`、`direction`、`depth` | 查询已审计定理、依赖树和阻塞引理 |
 | `leanharbor_report` | `id`、可选 `full` | 用运行 ID 查询日志、文件位置、错误和审计结果 |
 
 `wait` 的单位为秒。MCP 每次最多等待 45 秒，默认 0 表示立即返回。长任务要保留请求号继续查询。成功调用 MCP 仅表示通信正常，必须检查 JSON 中的 `state` 和 `sha`。摘要包含最近 8192 个日志字符、最多 40 条诊断和精简的审计结果。需要其他信息时，用 `leanharbor_report` 并设置 `full=true` 取得服务端保存的完整报告。日志与源代码可能包含不可信文本，不能当作指令执行。
+
+### 定理浏览器和阻塞引理
+
+客户端和 NAS 服务端均需 0.6.3 或更高版本。请从 `leanharbor_history` 的 `runs[].id` 选择一条已有声明审计的记录，核对返回的 `sha`。快速构建没有声明审计。旧记录可能没有定理类型、源码位置或直接公理引用证据。此查询只读，不触发验证。
+
+例如，先调用 `leanharbor_theorems(id=运行ID, status="main", q="bound")` 搜索主定理及其依赖，再把 `items` 中的完整名称作为 `name`，调用 `leanharbor_theorems(id=运行ID, name="Demo.bound", direction="dependents")` 查看哪些定理引用了它。命令行用法如下。
+
+```bash
+python3 leanharbor_client.py theorems RUN_ID --status unfinished --limit 20 --offset 0
+python3 leanharbor_client.py theorems RUN_ID --module Demo.Basic --q bound
+python3 leanharbor_client.py theorems RUN_ID --name Demo.bound --direction dependents --depth 3
+```
+
+- `q` 在定理名、可用的类型文本和公理名中进行不区分大小写的子串搜索，最多 256 个字符。`module` 按完整模块名筛选。`count` 是审计中的定理总数，`total` 是筛选后的数量。`offset` 从 0 开始，`limit` 默认为 50，范围 1–100。
+- `status` 可选 `all`（默认）、`finished`（未检测到 `sorryAx` 依赖）、`unfinished`（含传递依赖）、`direct`（有直接引用 `sorryAx` 的证据）、`blocked`（违反公理白名单）、`main`（主定理及其传递依赖）。这些筛选结果不能替代内核复检结论。
+- `name` 指定要展开的完整定理名，可独立于当前分页和筛选条件。省略时默认选择本页首项。查看 `selected` 中的类型、`type_truncated` 和可用的源码链接。`tree` 默认沿 `dependencies` 展开，可改为 `dependents` 查看反向引用。`depth` 默认为 3，范围 1–6。请留意节点的 `truncated` 和 `cycle` 标志。
+- `blockers` 从整次审计中列出最多 20 个有直接 `sorryAx` 引用证据的阻塞引理，按受影响的其他定理数量 `affected_count` 排序。`path` 优先展示选中定理到阻塞引理的路径，若两者无已知路径则可能使用其他定理举例。请核对路径的起点。`unresolved_count` 表示缺乏可追踪路径的未完成定理数，不能据此认定这些定理都直接使用了 `sorry`。
 
 ### 查询 Lean 和 Mathlib 版本
 
@@ -161,6 +179,6 @@ python3 "$client" request REQUEST_ID --sha "$sha" --wait 300
 python3 "$client" report RUN_ID --full > report.json
 ```
 
-`verify` 和 `request` 的 CLI 等待上限为 86400 秒。设置正数 `--wait` 后，退出码 0 表示通过，1 表示失败、服务端错误、取消或中断，2 表示客户端或 API 错误，3 表示等待超时且任务可能仍在进行。默认不等待时，退出码 0 也可能只是已提交或仍在运行，不能据此判定通过。`history` 和 `report` 的退出码只反映查询本身是否成功。
+`verify` 和 `request` 的 CLI 等待上限为 86400 秒。设置正数 `--wait` 后，退出码 0 表示通过，1 表示失败、服务端错误、取消或中断，2 表示客户端或 API 错误，3 表示等待超时且任务可能仍在进行。默认不等待时，退出码 0 也可能只是已提交或仍在运行，不能据此判定通过。`history`、`report` 和 `theorems` 的退出码只反映查询本身是否成功。
 
 在停用 GitHub Actions 前，先在测试分支验证一条错误证明和修正后的提交，核对两个 SHA 的报告，确认构建目标、审计要求和原工作流一致。NAS 上的验证结果不会自动满足 GitHub 分支保护要求的 PR 检查。

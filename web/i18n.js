@@ -83,7 +83,7 @@ const labels = {
   '验证详情':'Run details', '导出报告':'Export report', '关闭验证详情':'Close run details',
   '当前只显示日志末尾，下载也仅包含这部分。':'Only the end of the log is shown and included in the download.',
   '日志开头已截断，下载仅包含保留的内容。':'The start of this log was truncated. Downloads contain only the retained text.',
-  '问题定位':'Diagnostics', '证明审计':'Proof audit', '关闭编辑器':'Close editor',
+  '问题定位':'Diagnostics', '证明审计':'Proof audit', '定理浏览器':'Theorems', '关闭编辑器':'Close editor',
   'GitHub 仓库':'GitHub repository', 'owner/repository 或 GitHub 链接':'owner/repository or GitHub URL',
   '轮询间隔（秒）':'Poll interval (seconds)', '私有仓库令牌':'Private repository token',
   '创建 GitHub 细粒度令牌 ↗':'Create a fine-grained GitHub token',

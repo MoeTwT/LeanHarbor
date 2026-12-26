@@ -209,12 +209,18 @@ function replayPanel(r,live=false) {
   const bytes=n=>Number.isFinite(n)?byteSize(n):'—';
   const percent=n=>Number.isFinite(n)?n.toFixed(1)+'%':'—';
   const peak=tr('峰值 ','peak ');
+  const memoryLimit=live && !Number.isFinite(r.memory_limit_bytes)
+    ? (r.limit_status==='unlimited'?tr('未设上限','Unlimited'):
+       r.limit_status?tr('上限未知','Unknown limit'):tr('暂无数据','No data'))
+    : tr('上限 ','limit ')+bytes(r.memory_limit_bytes);
   const stats=[
     [tr('进程 CPU','Process CPU'),percent(r.cpu_percent),peak+percent(r.peak_cpu_percent)],
     [tr('进程 RSS','Process RSS'),bytes(r.rss_bytes),peak+bytes(r.peak_rss_bytes)],
-    [tr('容器内存','Container memory'),bytes(r.memory_bytes),tr('上限 ','limit ')+bytes(r.memory_limit_bytes)]
+    [tr('容器内存','Container memory'),bytes(r.memory_bytes),memoryLimit]
   ];
   const details=[tr('采样时间 ','Sampled ')+(Number.isFinite(r.sampled_at)?fmt(r.sampled_at):'—')];
+  if(live && Number.isFinite(r.memory_sampled_at) && r.memory_sampled_at!==r.sampled_at)
+    details.push(tr('内存采样 ','Memory sampled ')+fmt(r.memory_sampled_at));
   if(!live && Number.isFinite(r.elapsed)) details.push(tr('复检耗时 ','Replay time ')+elapsed(r.elapsed));
   if(Number.isFinite(r.announcements)) details.push(tr('模块输出 ','Module announcements ')+r.announcements);
   if(Number.isFinite(r.idle)) details.push(tr('未输出新模块 ','No module output for ')+elapsed(r.idle));
@@ -946,14 +952,14 @@ function renderMetrics(metrics, now, memory) {
   const meter=(name,value,label)=>'<span>'+name+'<progress aria-label="'+name+'" value="'+Math.max(0,Math.min(value||0,100))+'" max="100"></progress><b>'+label+'</b></span>';
   const usage=(name,used,total)=>meter(name,total?used/total*100:0,total?bytes(used)+' / '+bytes(total):'—');
   const name=tr('验证容器内存','Verifier memory');
-  const fresh=memory && now>=memory.timestamp && now-memory.timestamp<=35;
+  const fresh=!!memory; // The server validates freshness once for both live views.
   const hasUsage=fresh && Number.isFinite(memory.memory_bytes) && memory.memory_bytes>=0;
   const limited=fresh && memory.limit_status==='limited' && Number.isFinite(memory.memory_limit_bytes) && memory.memory_limit_bytes>0;
   const fallback=!fresh?tr('暂无数据','No data'):
     memory.limit_status==='unlimited'?tr('未设上限','Unlimited'):
     limited?byteSize(memory.memory_limit_bytes):tr('上限未知','Unknown limit');
   const verifier=hasUsage && limited
-    ? usage(name,memory.memory_bytes,memory.memory_limit_bytes)
+    ? meter(name,memory.memory_bytes/memory.memory_limit_bytes*100,byteSize(memory.memory_bytes)+' / '+byteSize(memory.memory_limit_bytes))
     : '<span class="verifierMemory">'+name+' <b>'+(hasUsage?byteSize(memory.memory_bytes)+' / ':limited?'— / ':'')+fallback+'</b></span>';
   const pending=rows.reduce((n,p)=>n+(p.paused?0:Math.max(0,(p.pending||0)-(p.state==='RUNNING'?1:0))),0);
   const queue='<span class="queueCount">'+icon('clock')+' '+tr('等待验证','Queued')+' <b>'+pending+'</b></span>';
@@ -1013,8 +1019,8 @@ function setFilters(project={}) {
   $('shaFilter').value='';
   offset=0;
 }
-async function getJSON(path) {
-  const response=await fetch('/api/history'+path,{signal:AbortSignal.timeout(12000)});
+async function getJSON(path,timeout=12000) {
+  const response=await fetch('/api/history'+path,{signal:AbortSignal.timeout(timeout)});
   if(response.status===401) lock(tr('登录已过期，请重新登录','Session expired. Sign in again.'));
   const data=await response.json();
   if(!response.ok) throw Error(localizeError(data.error)||tr('无法读取记录，请稍后重试','Could not fetch records. Please try again later.'));
@@ -1171,10 +1177,11 @@ $('previousPage').onclick=()=>{offset=Math.max(0,offset-PAGE_SIZE);loadHistory()
 $('nextPage').onclick=()=>{offset+=PAGE_SIZE;loadHistory();};
 
 function showSection(active) {
-  for(const key of ['log','diagnostics','audit']) {
+  for(const key of ['log','diagnostics','audit','theorem']) {
     $(key+'Section').hidden=key!==active;
     toggle($(key+'Tab'),key===active);
   }
+  if(active==='theorem' && detailRun) showTheorems(detailRun);
 }
 function historicalLog() {
   $('historyLogNotice').hidden=!detailRun?.log_truncated;
@@ -1413,7 +1420,6 @@ function renderAudit(audit) {
     return;
   }
   const kernel={cancelled:names.CANCELLED,passed:tr('已通过','Passed'),failed:tr('失败','Failed'),disabled:tr('已关闭','Disabled'),unavailable:tr('工具不可用','Unavailable')};
-  const list=audit.theorems||[];
   const mode=checkerModes[audit.leanchecker_mode];
   const stats=[
     [tr('定理','Theorems'),audit.theorem_count],[tr('未完成定理','Unfinished theorems'),audit.unfinished_count],
@@ -1431,41 +1437,167 @@ function renderAudit(audit) {
     ((audit.unfinished_definitions||[]).length?'<p class="danger message">'+tr('未完成定义','Unfinished definitions')+' · '+esc(audit.unfinished_definitions.join(' · '))+'</p>':'')+
     '<details class="axioms"><summary>'+tr('查看公理及模块清单','Axioms and modules')+'</summary><b>'+tr('项目声明的公理','Axioms declared by the project')+'</b><p>'+esc((audit.declared_axioms||[]).join(' · ')||tr('无','None'))+
     '</p><b>'+tr('定理依赖的公理','Axioms used by theorems')+'</b><p>'+esc(audit.axioms.join(' · ')||tr('无','None'))+'</p><b>'+tr('已审计模块','Audited modules')+'</b><p>'+esc(audit.modules.join(' · ')||tr('无','None'))+'</p></details>';
-  if(!list.length) return;
-  panel.insertAdjacentHTML('beforeend','<h3>'+tr('定理依赖图','Theorem dependencies')+'</h3><p>'+tr('箭头从定理指向它所使用的定理。点击相邻节点可继续查看。','Arrows point from a theorem to the theorems it uses. Select a neighboring node to explore.')+'</p>'+
-    '<div class="graphTools"><input id="theoremQuery" type="search" placeholder="'+tr('查找定理','Find a theorem')+'" aria-label="'+tr('查找定理','Find a theorem')+'">'+
-    '<select id="theoremChoice" aria-label="'+tr('选择定理','Choose a theorem')+'"></select><label><input id="unfinished" type="checkbox">'+tr('仅未完成','Unfinished only')+'</label></div>'+
-    '<div id="graph"></div>');
-  const byName=new Map(list.map((t,index)=>[t.name,index]));
-  function show(index) {
-    const current=list[index];
-    if(!current) { $('graph').innerHTML='<p class="message">'+tr('没有匹配的定理。','No matching theorems.')+'</p>'; return; }
-    const incoming=list.filter(t=>t.dependencies.includes(current.name)).map(t=>t.name);
-    const side=(label,links)=>'<div><h4>'+label+' · '+links.length+'</h4>'+
-      (links.map(link=>byName.has(link)?'<button data-node="'+byName.get(link)+'">'+esc(link)+'</button>':'<span>'+esc(link)+'</span>').join('')||'<small>'+tr('无','None')+'</small>')+'</div>';
-    $('graph').innerHTML='<div class="graphNodes">'+side(tr('引用它的定理','Used by'),incoming)+icon('arrow')+
-      '<div class="selectedNode"><small>'+esc(current.module)+'</small><b>'+esc(current.name)+'</b>'+
-      (current.unfinished?'<span class="danger">'+tr('未完成','Unfinished')+'</span>':'')+'</div>'+icon('arrow')+side(tr('直接依赖','Direct dependencies'),current.dependencies)+'</div>'+
-      '<p>'+tr('此定理依赖的公理','Axioms used by this theorem')+' · '+esc(current.axioms.join(' · ')||tr('无','None'))+'</p>';
-  }
-  function choices(index) {
-    const q=$('theoremQuery').value.trim().toLowerCase();
-    const options=list.map((t,i)=>((!$('unfinished').checked||t.unfinished)&&t.name.toLowerCase().includes(q))
-      ?'<option value="'+i+'">'+esc(t.name)+(t.unfinished?tr(' · 未完成',' · Unfinished'):'')+'</option>':'').join('');
-    $('theoremChoice').innerHTML=options;
-    if(index!==undefined) $('theoremChoice').value=index;
-    show($('theoremChoice').value);
-  }
-  $('graph').onclick=e=>{
-    const node=e.target.closest('[data-node]');
-    if(!node) return;
-    $('theoremQuery').value=''; $('unfinished').checked=false;
-    choices(node.dataset.node);
-  };
-  $('theoremChoice').onchange=()=>show($('theoremChoice').value);
-  $('theoremQuery').oninput=$('unfinished').onchange=()=>choices();
-  choices();
+  if(!(audit.theorem_count||audit.theorems?.length)) return;
+  panel.insertAdjacentHTML('beforeend','<button class="outline" id="openTheorems">'+icon('branch')+
+    tr('浏览定理和依赖关系','Browse theorems and dependencies')+'</button>');
+  $('openTheorems').onclick=()=>{ showSection('theorem'); $('theoremTab').focus(); };
 }
+
+// Scope every request to the open run, including during debounce and dialog close.
+let theoremView;
+function closeTheorems() {
+  theoremView?.cancel();
+  theoremView=null;
+  $('theoremSection').onclick=null;
+  $('theoremSection').removeAttribute('aria-busy');
+  $('theoremSection').replaceChildren();
+}
+function theoremLabel(row) {
+  const tag=(label,cls='')=>'<span class="theoremTag '+cls+'">'+label+'</span>';
+  return (row.is_main?tag(tr('主定理','Main')):'')+
+    (row.unfinished?tag(row.direct_sorry?tr('直接使用 sorry','Direct sorry'):tr('未完成','Unfinished'),'gap'):'')+
+    (row.blocked_axioms?.length?tag(tr('未获准公理','Blocked axiom'),'gap'):'');
+}
+function theoremLink(name,content,active=false) {
+  return '<button data-node="'+esc(name)+'"'+(active?' aria-current="true"':'')+'>'+content+'</button>';
+}
+function theoremTree(node) {
+  const children=node.children||[];
+  const body=theoremLink(node.name,'<code>'+esc(node.name)+'</code>'+theoremLabel(node))+
+    (node.cycle?'<small>'+tr('循环引用','Cycle')+'</small>':'')+
+    (node.truncated?'<small>'+tr('已折叠部分依赖，点击定理继续查看','Partial branch. Select this theorem to explore.')+'</small>':'');
+  return '<li>'+body+(children.length?'<ul>'+children.map(theoremTree).join('')+'</ul>':'')+'</li>';
+}
+function theoremSummary(row,run) {
+  const path=row.source+(row.line?':'+row.line:'');
+  const source=row.source_url?.startsWith('https://github.com/'+run.repo+'/blob/'+run.sha+'/')
+    ?'<a class="issueSource" target="_blank" rel="noopener noreferrer" href="'+esc(row.source_url)+'">'+esc(path)+icon('external')+'</a>'
+    :row.source?'<code>'+esc(path)+'</code>':'';
+  return '<div class="theoremMeta"><small>'+esc(row.module)+'</small>'+source+'</div>'+
+    '<h3><code>'+esc(row.name)+'</code>'+theoremLabel(row)+'</h3>'+
+    (row.type?'<pre>'+esc(row.type)+'</pre>'+(row.type_truncated?'<small>'+tr('类型显示已截断','Type truncated')+'</small>':''):'')+
+    '<p>'+tr('直接依赖 ','Direct dependencies ')+row.dependency_count+' · '+tr('直接引用它的定理 ','Direct dependents ')+row.dependent_count+'</p>'+
+    '<p>'+tr('依赖公理','Axioms used')+' · '+(row.axioms.map(a=>'<code class="'+(row.blocked_axioms.includes(a)?'danger':'')+'">'+esc(a)+'</code>').join(' · ')||tr('无','None'))+'</p>'+
+    (row.axiom_paths?.length?'<details class="axiomPaths"><summary>'+tr('公理引用路径','Axiom paths')+' · '+row.axiom_paths.length+'</summary>'+
+      row.axiom_paths.map(item=>'<code class="theoremPath">'+esc(item.path.join(' → '))+'</code>').join('')+'</details>':'');
+}
+function theoremBlockers(data) {
+  const list=data.blockers;
+  const title=tr('阻塞引理','Blocking lemmas')+' · '+data.blocker_count;
+  const unknown=data.unresolved_count;
+  return '<h3>'+title+'</h3>'+
+    (list.length?'<p>'+tr('按直接使用 sorryAx 的定理所影响的其他项目定理数排序。示例路径从引用者指向依赖。','Ranked by the number of other project theorems affected by a direct use of sorryAx. Example paths run from users to dependencies.')+'</p>':'')+
+    (unknown?'<p class="theoremCaution">'+tr('另有 '+unknown+' 个未完成定理，现有记录无法定位其直接使用 sorryAx 的来源。','For '+unknown+' unfinished theorems, the recorded references do not establish a path to a direct use of sorryAx.')+'</p>':'')+
+    (!list.length&&!unknown?'<p>'+tr('未发现未完成定理。','No unfinished theorems found.')+'</p>':'')+
+    '<ol>'+list.map(b=>'<li>'+theoremLink(b.name,'<code>'+esc(b.name)+'</code><span>'+tr('影响 '+b.affected_count+' 个定理',b.affected_count+' affected')+'</span>')+
+      (b.path?.length>1?'<code class="theoremPath">'+esc(b.path.join(' → '))+'</code>':'')+'</li>').join('')+'</ol>'+
+    (list.length<data.blocker_count?'<small>'+tr('仅显示前 '+list.length+' 项。','Showing the top '+list.length+'.')+'</small>':'');
+}
+function showTheorems(run) {
+  const panel=$('theoremSection');
+  if(theoremView?.id===run.id) return;
+  closeTheorems();
+  if(!(run.audit?.theorem_count||run.audit?.theorems?.length)) {
+    panel.textContent=run.state==='RUNNING'?tr('验证结束后可在此查看已审计定理。','Audited theorems will be available when the run finishes.'):
+      tr('本次验证没有可浏览的定理记录。','No theorem records are available for this run.');
+    return;
+  }
+  const label=tr('搜索定理名、类型或公理','Search names, types or axioms');
+  const options=entries=>Object.entries(entries).map(([k,v])=>'<option value="'+k+'">'+v+'</option>').join('');
+  const main=(run.audit.policy?.guard?.changes||[]).filter(row=>row.kind==='theorem' && row.status!=='missing');
+  panel.innerHTML='<div class="theoremFilters"><input id="theoremQuery" type="search" maxlength="256" spellcheck="false" autocomplete="off" aria-label="'+label+'" placeholder="'+label+'">'+
+    '<select id="theoremModule" aria-label="'+tr('模块','Module')+'"></select>'+
+    '<select id="theoremStatus" aria-label="'+tr('定理筛选','Theorem filter')+'">'+options({
+      all:tr('全部定理','All theorems'),main:tr('主定理及其依赖','Main and dependencies'),unfinished:tr('未完成','Unfinished'),
+      direct:tr('直接使用 sorry','Direct sorry'),blocked:tr('未获准公理','Blocked axiom'),finished:tr('未依赖 sorry','No sorry dependency')
+    })+'</select></div>'+
+    (main.length?'<div class="mainLinks"><b>'+tr('主定理','Main theorems')+'</b>'+main.map(row=>theoremLink(row.name,esc(row.name))).join('')+'</div>':'')+
+    '<div id="theoremMessage" role="status"></div><button id="theoremRetry" class="outline" hidden>'+tr('重试','Retry')+'</button>'+
+    '<div id="theoremContent" hidden><div class="theoremSplit"><div class="theoremIndex">'+
+    '<div class="theoremPage"><span id="theoremCount" aria-live="polite"></span><button id="theoremPrev" aria-label="'+tr('上一页','Previous page')+'">'+icon('next')+'</button>'+
+    '<button id="theoremNext" aria-label="'+tr('下一页','Next page')+'">'+icon('next')+'</button></div><div id="theoremResults"></div></div>'+
+    '<div id="theoremDetail" tabindex="-1"><div id="theoremSummary"></div>'+
+    '<div class="treeHeader"><b>'+tr('依赖树','Dependency tree')+'</b><select id="theoremDirection" aria-label="'+tr('依赖方向','Direction')+'">'+
+      options({dependencies:tr('它依赖的定理','Dependencies'),dependents:tr('引用它的定理','Dependents')})+'</select>'+
+    '<select id="theoremDepth" aria-label="'+tr('展开层数','Tree depth')+'">'+[1,2,3,4,5,6].map(n=>'<option value="'+n+'"'+(n===3?' selected':'')+'>'+tr(n+' 层','Depth '+n)+'</option>').join('')+'</select></div>'+
+    '<div id="theoremTree"></div></div></div><div id="theoremBlockers"></div></div>';
+  const query=$('theoremQuery'),module=$('theoremModule'),status=$('theoremStatus');
+  const direction=$('theoremDirection'),depth=$('theoremDepth'),results=$('theoremResults');
+  const msg=$('theoremMessage'),retry=$('theoremRetry'),content=$('theoremContent');
+  const limit=25;
+  let start=0,selected='',timer,controller;
+  function cancel() {
+    clearTimeout(timer);
+    controller?.abort();
+  }
+  theoremView={id:run.id,cancel};
+  populateOptions('theoremModule',tr('全部模块','All modules'),run.audit.modules||[],'');
+  function load(delay=0,jump=false) {
+    cancel();
+    controller=new AbortController();
+    const request=controller, {signal}=request;
+    panel.setAttribute('aria-busy','true');
+    msg.textContent=tr('正在读取定理…','Loading theorems…');
+    retry.hidden=true;
+    content.inert=true;
+    timer=setTimeout(async()=>{
+      const params=new URLSearchParams({id:run.id,q:query.value.trim(),module:module.value,status:status.value,
+        offset:start,limit,name:selected,direction:direction.value,depth:depth.value});
+      const timeout=setTimeout(()=>request.abort('timeout'),20000);
+      try {
+        const res=await fetch('/api/theorems?'+params,{signal});
+        if(signal.aborted) return;
+        if(res.status===401) return lock(tr('登录已过期，请重新登录','Session expired. Sign in again.'));
+        const data=await res.json();
+        if(signal.aborted) return;
+        if(!res.ok) throw Error(localizeError(data.error));
+        populateOptions('theoremModule',tr('全部模块','All modules'),data.modules,module.value);
+        $('theoremCount').textContent=(data.total?(start+1)+'–'+(start+data.items.length):'0')+' / '+data.total;
+        $('theoremPrev').disabled=start===0;
+        $('theoremNext').disabled=start+limit>=data.total;
+        const scroll=selected?results.scrollTop:0;
+        selected=data.selected?.name||'';
+        results.innerHTML=data.items.map(row=>theoremLink(row.name,
+          '<code>'+esc(row.name)+'</code><small>'+esc(row.module)+'</small>'+theoremLabel(row),row.name===selected)).join('')||
+            '<p class="message">'+tr('没有匹配的定理。','No matching theorems.')+'</p>';
+        results.scrollTop=scroll;
+        const detail=$('theoremDetail');
+        detail.hidden=!data.selected;
+        if(data.selected) {
+          $('theoremSummary').innerHTML=theoremSummary(data.selected,run);
+          $('theoremTree').innerHTML=data.tree?.children?.length?'<ul>'+data.tree.children.map(theoremTree).join('')+'</ul>'+(data.tree.truncated?'<small>'+tr('分支过多，仅显示部分节点。','Only some branches are shown.')+'</small>':''):
+            '<p>'+ (direction.value==='dependencies'?tr('没有直接依赖的项目定理。','No direct project dependencies.'):tr('没有其他项目定理直接引用它。','No direct project dependents.'))+'</p>';
+          $('theoremTree').scrollTop=0;
+        }
+        $('theoremBlockers').innerHTML=theoremBlockers(data);
+        msg.textContent='';
+        content.hidden=content.inert=false;
+        if(jump && data.selected) { detail.focus({preventScroll:true}); detail.scrollIntoView({block:'nearest'}); }
+      } catch(err) {
+        if(!panel.contains(content) || controller!==request || (signal.aborted && signal.reason!=='timeout')) return;
+        content.hidden=true;
+        retry.hidden=false;
+        msg.textContent=tr('无法读取定理，请重试。','Could not load theorems. Please retry.');
+      } finally {
+        clearTimeout(timeout);
+        if(controller===request && panel.contains(content)) panel.setAttribute('aria-busy','false');
+      }
+    },delay);
+  }
+  function reset(delay=0) { start=0; selected=''; load(delay); }
+  query.oninput=()=>reset(220);
+  module.onchange=status.onchange=()=>reset();
+  direction.onchange=depth.onchange=()=>load();
+  $('theoremPrev').onclick=()=>{start=Math.max(0,start-limit);selected='';load();};
+  $('theoremNext').onclick=()=>{start+=limit;selected='';load();};
+  retry.onclick=()=>load();
+  panel.onclick=event=>{
+    const node=event.target.closest('[data-node]');
+    if(node) { selected=node.dataset.node; load(0,true); }
+  };
+  load();
+}
+
 
 function renderRun(run) {
   const checks=checkProgress(run.stage);
@@ -1478,18 +1610,19 @@ function renderRun(run) {
     '<span>'+tr('耗时','Duration')+' '+duration(run.duration_ms)+'</span><span>'+esc(attemptLabel(run.attempt))+'</span><span>'+esc(stage)+'</span>'+(scope?'<span class="modeScope">'+esc(scope)+'</span>':'')+'</div>';
   $('runFailure').hidden=!run.failure || run.state!=='FAIL';
   if(!$('runFailure').hidden) $('runFailure').innerHTML=failureMarkup(run);
-  $('exportReport').disabled=false;
+  $('exportReport').disabled=!!exporting;
   $('runBody').hidden=false;
   historicalLog();
   renderDependencies($('runDependencies'),run);
   renderDiagnostics(run);
   renderAuditProgress($('runAuditProgress'),run,run.now);
   renderAudit(run.audit);
+  if(!$('theoremSection').hidden) showTheorems(run);
 }
 async function loadRun(id) {
   const seq=++detailSeq;
   try {
-    const run=await getJSON('/'+encodeURIComponent(id));
+    const run=await getJSON('/'+encodeURIComponent(id)+'?summary=1');
     if(seq!==detailSeq || !$('runDetail').open) return;
     detailRun=run; $('runError').hidden=true;
     renderRun(run);
@@ -1523,11 +1656,32 @@ $('openDiagnostics').onclick=$('meta').onclick=$('historyList').onclick=e=>{
 $('closeDetail').onclick=()=>$('runDetail').close();
 $('runDetail').onclose=()=>{
   clearTimeout(detailTimer); detailSeq++; detailRun=null;
+  closeTheorems();
+  exporting=null;
   delete $('diagnosticsSection')._renderedIssues;
   for(const id of ['runTitle','runMeta','historyLogs','diagnosticsSection','auditSection']) $(id).textContent='';
 };
-$('exportReport').onclick=()=>downloadReport(JSON.stringify(detailRun,null,2),'json','application/json');
+let exporting;
+$('exportReport').onclick=async()=>{
+  const run=detailRun;
+  if(!run || exporting) return;
+  exporting=run;
+  $('exportReport').disabled=true;
+  $('runError').hidden=true;
+  try {
+    const full=await getJSON('/'+encodeURIComponent(run.id),60000);
+    if(exporting!==run || detailRun?.id!==run.id || !$('runDetail').open) return;
+    if(full.id!==run.id || full.sha!==run.sha) throw Error(tr('记录已变化，请重新打开。','Run changed. Reopen the report.'));
+    downloadReport(JSON.stringify(full,null,2),'json','application/json');
+  } catch(err) {
+    if(exporting!==run || detailRun?.id!==run.id || !$('runDetail').open) return;
+    $('runError').textContent=tr('导出报告失败 · ','Could not export report · ')+err.message;
+    $('runError').hidden=false;
+  } finally {
+    if(exporting===run) { exporting=null; $('exportReport').disabled=false; }
+  }
+};
 $('saveLog').onclick=()=>downloadReport(detailRun.log||'','log','text/plain');
 $('historicalErrors').onclick=()=>{toggle($('historicalErrors'),!pressed($('historicalErrors'))); historicalLog();};
-for(const key of ['log','diagnostics','audit']) $(key+'Tab').onclick=()=>showSection(key);
+for(const key of ['log','diagnostics','audit','theorem']) $(key+'Tab').onclick=()=>showSection(key);
 refresh();

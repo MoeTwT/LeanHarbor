@@ -16,3 +16,4 @@
 !proof_guard.py
 !proof_policy.py
 !theorem_lock.py
+!theorem_browser.py

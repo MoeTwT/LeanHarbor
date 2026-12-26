@@ -272,7 +272,7 @@ form p,.error:not(:empty){margin-top:16px}
 }
 
 /* Workspace navigation and worker telemetry */
-#nav,.tabBar,#metrics,#metrics>span,.shaLine,.timeLine,.shaLine span,.historyLogTools,#pagination,.graphTools,.graphTools label{display:flex;align-items:center}
+#nav,.tabBar,#metrics,#metrics>span,.shaLine,.timeLine,.shaLine span,.historyLogTools,#pagination{display:flex;align-items:center}
 #nav{height:100%;margin-right:auto;gap:14px;margin-left:30px}
 #nav button,.tabBar button{height:100%;border-radius:0;padding:0 10px;color:var(--muted);border-bottom:3px solid transparent}
 #nav button[aria-current=page],.tabBar button[aria-pressed=true]{color:var(--brand);border-bottom-color:currentColor}
@@ -362,18 +362,6 @@ form p,.error:not(:empty){margin-top:16px}
 .axioms{padding:14px 0;border-bottom:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}
 .axioms summary{cursor:pointer;color:var(--brand)}
 .axioms b{display:block;margin:10px 0 2px}
-.graphTools{gap:10px;margin:12px 0}
-.graphTools input[type=search]{max-width:30%}
-.graphTools label{white-space:nowrap;font-size:13px;gap:4px}
-.graphTools input[type=checkbox]{width:auto;accent-color:var(--brand)}
-.graphNodes{border-radius:10px;background:var(--graph);display:grid;grid-template-columns:minmax(0,1fr) 20px minmax(0,1fr) 20px minmax(0,1fr);gap:12px;align-items:center;padding:20px 15px;margin-bottom:10px;text-align:center}
-.graphNodes>div{display:grid;gap:8px;max-height:30vh;overflow:auto;overflow-wrap:anywhere}
-.graphNodes h4{margin:0;font-size:13px;font-weight:500;color:var(--muted)}
-.graphNodes button,.selectedNode{background:var(--paper);border:1px solid var(--graph-line);white-space:normal;display:block;font-size:13px}
-.graphNodes button:hover{background:var(--graph-hover);border-color:#77b9b1}
-.graphNodes>svg{color:var(--brand)}
-.selectedNode{padding:12px;background:var(--tint);border-color:var(--graph-active);color:var(--brand);border-radius:8px}
-#graph p{overflow-wrap:anywhere}
 @media(max-width:1100px){
  .runGrid{grid-template-columns:92px minmax(0,1fr) minmax(0,1.3fr) 110px 85px 60px 16px;gap:10px;padding-inline:15px}
  .historyRow time{white-space:normal}
@@ -419,11 +407,6 @@ form p,.error:not(:empty){margin-top:16px}
  .tabBar{gap:5px}
  .tabBar button{font-size:13px;padding:0 8px}
  .auditStats{grid-template-columns:1fr 1fr}
- .graphNodes{display:flex;flex-direction:column}
- .graphNodes>svg{transform:rotate(90deg)}
- .graphNodes>div{max-width:100%;min-width:70%}
- .graphTools{flex-wrap:wrap}
- .graphTools input[type=search]{max-width:100%}
 }
 @media(max-width:405px){
  #stages{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
@@ -667,3 +650,80 @@ form p,.error:not(:empty){margin-top:16px}
  #proofReport .protectedName summary span{display:inline;margin:0 6px 0 0}
  #guardChanges,#axiomReport,#coverageReport{padding:0 10px}
 }
+
+/* Run-scoped theorem browser */
+#openTheorems{margin-top:16px;color:var(--brand)}
+#theoremSection{overflow-wrap:anywhere;min-width:0}
+.theoremFilters{display:grid;grid-template-columns:1.5fr 1fr 1fr;gap:10px}
+.theoremFilters :is(input,select),.treeHeader select{font-size:13px}
+.mainLinks,.treeHeader,.theoremPage,.theoremMeta{display:flex;align-items:center;gap:7px}
+.mainLinks,.treeHeader,.theoremMeta{flex-wrap:wrap}
+.mainLinks{margin-top:10px;max-height:96px;overflow:auto;font-size:13px}
+#theoremSection button[data-node]{min-width:0;max-width:100%;text-align:left;white-space:normal;font-size:13px;overflow-wrap:anywhere}
+#theoremSection code{overflow-wrap:anywhere;white-space:normal;font-family:ui-monospace,monospace}
+.mainLinks button{background:var(--tint);color:var(--brand);padding:4px 8px}
+.mainLinks button:hover{background:var(--link-hover)}
+#theoremMessage:not(:empty){padding-top:10px;color:var(--muted);font-size:13px}
+#theoremRetry{margin-top:10px}
+#theoremContent[inert]{opacity:.55}
+.theoremSplit{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.7fr);gap:16px;margin:14px 0}
+.theoremIndex,#theoremDetail,#theoremBlockers{border:1px solid var(--line);border-radius:10px;min-width:0}
+.theoremIndex{align-self:start;overflow:hidden}
+.theoremIndex:has(+[hidden]){grid-column:1/-1}
+.theoremPage{padding:6px 9px 6px 13px;background:var(--subtle);font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.theoremPage span{margin-right:auto}
+.theoremPage button{padding:6px;border:1px solid var(--line);background:var(--paper);color:var(--ink)}
+.theoremPage button:enabled:hover{color:var(--brand);background:var(--tint)}
+#theoremPrev svg{transform:rotate(180deg)}
+#theoremResults{max-height:min(48vh,480px);overflow:auto}
+#theoremResults button{display:block;width:100%;border-radius:0;border-top:1px solid var(--line);padding:10px 13px}
+#theoremResults button:hover,#theoremBlockers button:hover,#theoremTree button:hover{background:var(--graph-hover)}
+#theoremSection button[data-node]:focus-visible{outline-offset:-3px}
+#theoremResults button[aria-current=true]{background:var(--selected);box-shadow:inset 3px 0 var(--brand);color:var(--selected-ink)}
+#theoremResults small{display:block;font-size:12px;font-weight:400}
+#theoremResults .message{padding:16px}
+.theoremTag{display:inline-block;border-radius:5px;background:var(--tint);color:var(--brand);padding:1px 6px;font:550 12px/1.5 system-ui;margin:3px 4px 0 0}
+.theoremTag.gap{color:var(--alert);background:var(--alert-bg)}
+#theoremDetail,#theoremBlockers{padding:14px;font-size:13px}
+#theoremDetail:focus{outline:none}
+#theoremSection h3{font-size:15px;line-height:1.5;margin:0 0 6px}
+#theoremSummary .theoremTag{margin-left:5px;vertical-align:middle}
+#theoremSummary pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;padding:10px 12px;background:var(--graph);color:var(--module);border-radius:7px;margin:8px 0;font:13px/1.55 ui-monospace,monospace}
+.theoremMeta{justify-content:space-between;gap:5px}
+.theoremMeta a{display:inline-flex;gap:3px;align-items:center}
+.treeHeader{padding:12px 0 8px;margin-top:13px;border-top:1px solid var(--line)}
+.treeHeader b{margin-right:auto}
+.treeHeader select{width:auto;max-width:100%;padding:6px 8px}
+#theoremTree{max-height:36vh;overflow:auto}
+#theoremTree ul{list-style:none;padding:0 0 0 13px;margin:0 0 0 6px;border-left:1px solid var(--graph-line)}
+#theoremTree li{position:relative;padding:3px 0}
+#theoremTree li:before{content:'';position:absolute;top:19px;left:-13px;width:13px;border-top:1px solid var(--graph-line)}
+#theoremTree button{display:block;background:var(--graph);color:var(--module);padding:6px 9px;border:1px solid var(--graph-line)}
+#theoremTree .theoremTag{margin:0 0 0 6px}
+#theoremTree small{display:block;font-size:12px}
+#theoremBlockers ol{margin:0;padding:0 0 0 23px;max-height:36vh;overflow:auto}
+#theoremBlockers li{padding:7px 0}
+#theoremBlockers li+li{border-top:1px solid var(--line)}
+#theoremBlockers li::marker{color:var(--muted)}
+#theoremBlockers button{display:flex;flex-wrap:wrap;width:100%;justify-content:space-between;color:var(--brand);padding:4px 6px}
+#theoremBlockers button span{color:var(--alert);background:var(--alert-bg);padding:2px 7px;font-size:12px;border-radius:6px}
+.theoremPath{display:block;margin:3px 6px;color:var(--muted);font-size:12px}
+.theoremCaution{color:var(--warning);margin-top:6px}
+@media(max-width:740px){
+ .theoremSplit{grid-template-columns:minmax(0,1fr);gap:10px}
+ .theoremFilters{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+ #theoremQuery{grid-column:1/-1}
+ #theoremResults{max-height:24vh}
+ #theoremDetail,#theoremBlockers{padding:11px}
+ .treeHeader b{width:100%}
+ .treeHeader select{flex:1 1 auto}
+ #theoremTree ul{padding-left:8px;margin-left:3px}
+ #theoremTree li:before{left:-8px;width:8px}
+ #theoremSummary pre{max-height:135px}
+}
+@media(max-width:540px){
+ .tabBar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;height:54px}
+ .tabBar button{font-size:12px;white-space:normal;padding:0 3px;overflow-wrap:anywhere}
+}
+.axiomPaths summary{cursor:pointer;color:var(--brand);margin-top:6px}
+.axiomPaths .theoremPath{padding:4px 8px;border-left:2px solid var(--graph-active)}

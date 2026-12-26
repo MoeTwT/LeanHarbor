@@ -92,6 +92,21 @@ def statement (c : ConstantInfo) (kind : String) (value : Option Expr) : CoreM J
     fields := ("value", toJson (← describeExpr v)) :: ("value_key", toJson valueKey) :: fields
   return Json.mkObj fields
 
+-- Display metadata must never change the proof verdict.
+def theoremInfo (c : ConstantInfo) : CoreM (List (String × Json)) := do
+  let mut fields := []
+  try
+    if let some ranges ← findDeclarationRangesCore? c.name then
+      fields := [("line", toJson ranges.selectionRange.pos.line)]
+  catch _ => pure ()
+  try
+    let fmt ← Lean.Meta.MetaM.run' (Meta.ppExpr c.type)
+    let text := fmt.pretty
+    fields := ("type", toJson (text.take 4096).toString) ::
+              ("type_truncated", toJson (decide (text.length > 4096))) :: fields
+  catch _ => pure ()
+  return fields
+
 def inspectModules (mods : Array Name) (watch : Array String) : CoreM Json := do
   let mut statements := #[]
   let env ← getEnv
@@ -128,12 +143,12 @@ def inspectModules (mods : Array Name) (watch : Array String) : CoreM Json := do
         let used := c.getUsedConstantsAsSet.toList
         let deps := used.filter (fun d => thms.contains d)
         let direct := used.filter (fun d => ax.contains d)
-        rows := rows.push (Json.mkObj [
+        rows := rows.push (Json.mkObj ((← theoremInfo c) ++ [
           ("name", toJson c.name.toString), ("module", toJson mod.toString),
           ("dependencies", toJson (deps.map Name.toString)),
           ("axioms", toJson (ax.map Name.toString)),
           ("direct_axioms", toJson (direct.map Name.toString)),
-          ("unfinished", toJson (ax.contains `sorryAx))])
+          ("unfinished", toJson (ax.contains `sorryAx))]))
         if ax.contains `sorryAx then
           unfinished := unfinished + 1
         if rows.size % 100 == 0 || rows.size == total then
@@ -164,13 +179,13 @@ def main (args : List String) : IO Unit := do
 """
 
 
-def _modules(work):
+def _module_sources(work):
     """Ignore dependencies and orphaned objects from previously deleted files."""
     lib = work / ".lake/build/lib/lean"
     if not lib.is_dir():
         lib = lib.parent
     objects = {p.relative_to(lib).with_suffix("").parts for p in lib.rglob("*.olean")}
-    modules = set()
+    modules = {}
     for parent, dirs, files in os.walk(work):
         dirs[:] = [d for d in dirs if d not in {".lake", ".git"}]
         for name in files:
@@ -179,9 +194,13 @@ def _modules(work):
             parts = (Path(parent) / name).relative_to(work).with_suffix("").parts
             for i in range(len(parts)):
                 if parts[i:] in objects:
-                    modules.add(".".join(parts[i:]))
+                    mod = ".".join(parts[i:])
+                    source = Path(parent) / name
+                    # Avoid links when srcDir suffix matching has multiple candidates.
+                    modules[mod] = (None if mod in modules or source.is_symlink()
+                                    else source.relative_to(work).as_posix())
                     break
-    return sorted(modules)
+    return modules
 
 
 def _roots(modules):
@@ -201,7 +220,8 @@ def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=N
     """Call check(*argv) in work, using the same timeout and logs as the build."""
     if mode not in ("yes", "no", "auto"):
         raise ValueError("Expected leanchecker mode auto, yes or no")
-    modules = _modules(work)
+    sources = _module_sources(work)
+    modules = sorted(sources)
     report = dict(modules=modules, theorem_count=0, unfinished_count=0, axioms=[],
                   declared_axioms=[], unfinished_definitions=[], theorems=[],
                   leanchecker="disabled" if mode == "no" else "not_run",
@@ -225,6 +245,9 @@ def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=N
         report.update(data["declarations"])
         report["statements"] = fingerprint_statements(report.get("statements", []))
         rows = report["theorems"]
+        for row in rows:
+            if source_path := sources.get(row.get("module")):
+                row["source"] = source_path
         report["theorem_count"] = len(rows)
         report["unfinished_count"] = sum(t["unfinished"] for t in rows)
         report["axioms"] = sorted({a for t in rows for a in t["axioms"]})

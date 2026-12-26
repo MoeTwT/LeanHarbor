@@ -1,4 +1,4 @@
-# LeanHarbor v0.5.5 HTTP API
+# LeanHarbor v0.6.3 HTTP API
 
 Set a random `API_TOKEN` in the NAS project and recreate the web container. Use a dedicated secret of at least 32 printable ASCII characters. Send it in the `Authorization: Bearer <token>` header over HTTPS. Use JSON for POST requests. Omitting the token leaves machine access disabled. Do not use a GitHub token. The [Codex client](CODEX.md) handles authentication and SHA validation.
 
@@ -7,6 +7,7 @@ Set a random `API_TOKEN` in the NAS project and recreate the web container. Use 
 | GET | `/api/state` | Projects, current source and result, pending counts, timestamp and system counters |
 | GET | `/api/history` | Filtered run summaries in reverse creation order, total count and known repository/branch pairs |
 | GET | `/api/history/{id}` | One attempt, log, diagnostics and audit when available |
+| GET | `/api/theorems?id={run_id}` | Search one stored theorem graph and inspect blockers |
 | POST | `/api/verify` | HTTP 202, new request ID and the exact SHA |
 | GET | `/api/requests/{request}` | Current request state, SHA, run ID and any admission error |
 
@@ -55,6 +56,17 @@ The detail endpoint adds `log`, `diagnostics` and `audit`. A diagnostic includes
 
 Projects expose `has_token` for dashboard-managed credentials and a normalized multiline `checks` string. The bearer API cannot edit either. After a successful build, configured checks are recorded in `audit.checks` as objects with `command` and `state` (PASS, FAIL or SKIP). The run stage during an extra check is `checks:1/3`, for example. Check the run state for overall success, since a successful Lean audit may precede a failed script.
 
+## Theorem browser
+
+Use `GET /api/history/{id}?summary=1` to omit the full `audit.theorems` array. Omit the query parameter for a complete export.
+
+`GET /api/theorems?id={run_id}&status=main&direction=dependencies&depth=3` accepts the same dashboard session or bearer token as history. Supply a 32-character lowercase hexadecimal run ID. Unknown runs return 404. Missing declaration audits, invalid queries and unknown selected names return 400.
+
+- `q` searches names, available type text and axiom names case-insensitively (256 characters). `module` is an exact match. `status` accepts `all`, `finished` (no known sorry dependency), `unfinished`, `direct`, `blocked` (axiom policy) or `main` (main theorems and their dependencies).
+- `offset` starts at 0. `limit` is 1–100, default 50. `count` covers the entire audit and `total` counts matches. `items` contains one page. `name` selects an exact theorem independently of filters, defaulting to the first page item. Check `id` and `sha` before using results.
+- `selected` may include a rendered type, truncation flag, fixed-commit source URL and witnessed axiom paths. `direction` is `dependencies` or `dependents`. The tree includes at most 200 nodes and 1–6 levels below its root (default 3). Check `cycle` and `truncated` before interpreting a leaf.
+- `blockers` ranks up to 20 direct sorry users for the whole run. Each affected caller is counted once per blocker. Example paths may start at another caller if the selection has no witnessed route within 64 edges. `unresolved_count` counts unfinished theorems with no recorded route to a direct sorry user.
+
 ## Live settings and progress
 
 In `/api/state` each project's `leanchecker` is `inherit`, `auto`, `yes` or `no`. The verifier records the resolved mode in `result.leanchecker` and `audit.leanchecker_mode` when available. Read `audit.leanchecker` for the actual replay outcome. A failed replay process records `audit.leanchecker_exit_code`. Exit codes 139 and -11 suggest a segmentation fault and do not trigger an automatic retry.
@@ -66,6 +78,8 @@ During toolchain or cache setup, `result.download` may contain the following pro
 - `speed` is in units per second and `eta` is in seconds. Unknown measurements are null. Compute a percentage only with a known count and positive total. `stalled` flags a lack of recent progress updates. Use the run state to determine success or failure.
 
 ## Live audit telemetry
+
+The verifier publishes a container memory snapshot every two seconds. Both live dashboard readings use the same snapshot per state response. Samples older than eight seconds are unavailable. Live replay exposes `memory_sampled_at` separately from the checker CPU/RSS timestamp `sampled_at`. Completed reports retain the original checker samples.
 
 For a running check, use `projects[].result.audit_progress` from `/api/state` or `audit_progress` from `/api/history/{id}`. The latter only attaches telemetry matching the current run and stage. Both responses include server time in `now`. The final `audit` remains separate. Clients should tolerate absent or null snapshots.
 

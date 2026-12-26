@@ -13,6 +13,42 @@ class TestAudit(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
+    def check_mcp_browser(self, report):
+        """Take actual compiled metadata through the journal, HTTP and stdio MCP."""
+        import dashboard
+        import sys
+        import threading
+        from unittest.mock import patch
+
+        server = dashboard.ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
+        token = "loopback-test-" * 3
+        self.enterContext(patch.object(dashboard, "API_TOKEN", token))
+        self.enterContext(patch.dict(os.environ, dict(
+            JOURNAL_ROOT=str(self.work), REPORT_ROOT=str(self.work), LEANHARBOR_TOKEN=token,
+            LEANHARBOR_URL=f"http://127.0.0.1:{server.server_port}")))
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+        worker = dashboard.from_project({"repo": "Example/Demo"})
+        sha = "d"*40
+        worker.journal.publish(worker.ident, sha, "", [(sha, "Fixture")], [])
+        rid, _, _ = worker.journal.claim(worker, sha)
+        worker.journal.finish(rid, "FAIL", 100, "", report, "")
+        script = Path(__file__).resolve().parents[1] / "leanharbor_client.py"
+        message = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(
+            name="leanharbor_theorems", arguments=dict(id=rid, name="downstream", q="True")))
+        output = subprocess.check_output([sys.executable, "-I", str(script), "mcp"],
+                                         input=json.dumps(message)+"\n", text=True, timeout=15)
+        result = json.loads(output)["result"]
+        self.assertFalse(result["isError"], result)
+        data = json.loads(result["content"][0]["text"])
+        self.assertEqual(data["sha"], sha)
+        self.assertEqual(data["total"], 4)
+        self.assertEqual(data["selected"]["source_url"],
+                         f"https://github.com/Example/Demo/blob/{sha}/Demo.lean#L3")
+        self.assertEqual(data["blockers"][0]["path"], ["downstream", "gap"])
+        self.assertEqual(data["selected"]["axiom_paths"][0]["path"], ["downstream", "gap", "sorryAx"])
+
     def test_rejects_missing_objects(self):
         result = run_audit(self.work, self.fail)
         self.assertFalse(result["ok"])
@@ -90,6 +126,11 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(rows["downstream"]["axioms"], ["sorryAx"])
         self.assertEqual(rows["downstream"]["module"], "Demo")
         self.assertEqual(rows["gap"]["module"], "Demo.Base")
+        self.assertEqual(rows["gap"]["source"], "Demo/Base.lean")
+        self.assertEqual(rows["gap"].get("type"), "True", rows["gap"])
+        self.assertEqual(rows["gap"].get("line"), 3, rows["gap"])
+
+        self.check_mcp_browser(report)
 
         base.write_text("theorem localFact : True := True.intro\n"
                         "theorem gap : True := True.intro\n")

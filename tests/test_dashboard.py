@@ -78,11 +78,43 @@ class TestDashboard(unittest.TestCase):
         path.write_text("[]")
         self.assertIsNone(dashboard.verifier_memory())
 
+    def test_live_replay_uses_shared_memory_and_keeps_history(self):
+        from harbor import record
+        self.login()
+        self.enterContext(patch.dict(os.environ, JOURNAL_ROOT=str(self.path.parent)))
+        self.request("add", {"repo": "Example/Memory"})
+        worker = dashboard.from_project(dashboard.projects(self.path)[0])
+        sha = "c"*40
+        worker.journal.publish(worker.ident, sha, "", [(sha, "Replay")], [])
+        rid, _, _ = worker.journal.claim(worker, sha)
+        worker.journal.stage(rid, "replay")
+        old = dict(memory_bytes=round(9.9*2**30), memory_limit_bytes=12<<30,
+                   sampled_at=1234, rss_bytes=7<<30)
+        record(worker.result, "RUNNING", sha, run_id=rid, stage="replay",
+               audit_progress=dict(phase="replay", replay=old))
+        path = self.path.with_name("verifier-memory.json")
+        record(path, "LIVE", memory_bytes=round(9.3*2**30), memory_limit_bytes=12<<30,
+               limit_status="limited")
+        state = self.request("state")
+        snapshot = state["verifier_memory"]
+        for run in (state["projects"][0]["result"], self.request("history/" + rid)):
+            replay = run["audit_progress"]["replay"]
+            self.assertEqual(replay["memory_bytes"], snapshot["memory_bytes"])
+            self.assertEqual(replay["memory_sampled_at"], snapshot["timestamp"])
+            self.assertEqual(replay["sampled_at"], 1234)
+            self.assertEqual(replay["rss_bytes"], old["rss_bytes"])
+        with patch.object(dashboard.time, "time", return_value=snapshot["timestamp"]+9):
+            stale = self.request("state")
+            self.assertIsNone(stale["verifier_memory"])
+            self.assertIsNone(stale["projects"][0]["result"]["audit_progress"]["replay"]["memory_bytes"])
+        worker.journal.finish(rid, "PASS", 1, "", {"replay": old}, "")
+        self.assertEqual(self.request("history/" + rid)["audit"]["replay"]["memory_bytes"], old["memory_bytes"])
+
     def test_about_and_version_policy(self):
         self.request("check-updates", {}, code=401)
         self.login()
         with patch.object(dashboard, "MIRROR_ROOT", self.path.parent):
-            self.assertEqual(self.request("state")["about"]["version"], "0.6.2")
+            self.assertEqual(self.request("state")["about"]["version"], "0.6.3")
             self.request("check-updates", {}, code=403, csrf=False)
             self.request("check-updates", {}, code=202)
             self.assertTrue(self.request("state")["about"]["checking"])
@@ -326,6 +358,52 @@ class TestDashboard(unittest.TestCase):
                          audit["statements"])
         self.request("baseline", lock | dict(action="unlock", run_id="0"*32), code=400)
         self.assertIsNone(self.request("baseline", lock | dict(action="unlock"))["proof_baseline"])
+
+    def test_theorem_browser_reads_one_audit_without_logs(self):
+        self.enterContext(patch.dict(os.environ, JOURNAL_ROOT=str(self.path.parent)))
+        self.request("theorems", code=401)
+        self.login()
+        worker = dashboard.from_project({"repo": "Example/Proofs"})
+        journal, sha = worker.journal, "b"*40
+        journal.publish(worker.ident, sha, "", [(sha, "Demo")]*2, [])
+        quick, _, _ = journal.claim(worker, sha)
+        journal.finish(quick, "PASS", 10, "", None, "")
+        self.request("theorems?id=" + quick, code=400)
+        rid, _, _ = journal.claim(worker, sha)
+        audit = dict(theorem_count=2, theorems=[
+            dict(name="Demo.target", module="Demo", type="∀ n, n = n", source="src/Demo.lean",
+                 line=7, dependencies=["Demo.gap"], axioms=["sorryAx"], direct_axioms=[]),
+            dict(name="Demo.gap", module="Demo", source="../extra.lean", line=3,
+                 dependencies=[], axioms=["sorryAx"], direct_axioms=["sorryAx"])])
+        journal.finish(rid, "FAIL", 10, "private build output", audit, "")
+        url = "theorems?id=" + rid
+        for query in ("", "?id=bad", "?id=" + rid + "&depth=7", "?id=" + rid + "&limit=-1",
+                      "?id=" + rid + "&offset=abc", "?id=" + rid + "&q=a&q=b", "?id=" + rid + "&x=1"):
+            self.request("theorems" + query, code=400)
+        self.request("theorems?id=" + "0"*32, code=404)
+        with patch.object(dashboard.Journal, "detail", side_effect=AssertionError("loaded logs")), \
+                patch.object(dashboard.theorem_browser, "Index", wraps=dashboard.theorem_browser.Index) as index:
+            page = self.request(url + "&name=Demo.target&depth=1&limit=1")
+            self.assertEqual((page["id"], page["sha"], page["state"]), (rid, sha, "FAIL"))
+            self.assertNotIn("log", page)
+            self.assertEqual(page["selected"]["source_url"],
+                             f"https://github.com/Example/Proofs/blob/{sha}/src/Demo.lean#L7")
+            self.assertEqual(page["blockers"][0]["path"], ["Demo.target", "Demo.gap"])
+            self.assertEqual(page["tree"]["children"][0]["name"], "Demo.gap")
+            with patch.object(dashboard, "API_TOKEN", "x"*40):
+                cookie, self.cookie, self.token = self.cookie, "", dashboard.API_TOKEN
+                reverse = self.request(url + "&direction=dependents&status=direct")
+                self.cookie, self.token = cookie, None
+            self.assertIsNone(reverse["selected"]["source_url"])
+            self.assertEqual(reverse["tree"]["children"][0]["name"], "Demo.target")
+            self.assertEqual(index.call_count, 1)
+        summary = self.request("history/" + rid + "?summary=1")
+        self.assertNotIn("theorems", summary["audit"])
+        self.assertEqual(summary["audit"]["theorem_count"], 2)
+        self.assertEqual(self.request("history/" + rid)["audit"]["theorems"], audit["theorems"])
+        token = self.request("history/preview", {"filters": {}})["token"]
+        self.request("history/clear", {"filters": {}, "token": token})
+        self.request(url, code=404)
 
     def test_management(self):
         self.login()
