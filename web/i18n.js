@@ -24,6 +24,9 @@ languageButton.onclick = () => {
 };
 
 const labels = {
+  '验证模式':'Verification mode', '队列策略':'Queue policy', '已取消':'Cancelled', '队列':'Queue',
+  '留空沿用分支目标':'Leave blank for branch targets', '发现未完成证明或定义时':'On unfinished proofs or definitions',
+  '加入队列':'Add to queue','验证队列':'Verification queue','关闭队列':'Close queue','清空等待队列':'Clear waiting jobs',
   '外观':'Appearance', '跟随系统':'System', '浅色':'Light', '深色':'Dark',
   '调整本次时限':'Adjust time limits', '加 1 小时':'+1 hour', '加 4 小时':'+4 hours',
   '仅影响本次验证，从各阶段原起点计时。':'Only this run changes. Each limit is measured from its original start.',
@@ -132,6 +135,18 @@ const errorsEn = {
   '附加检查补全解释器后超过 8192 字符':'Custom checks exceed 8192 characters after adding interpreters.'
 };
 const errorsZh = {
+  'Branch changed. Refresh and select the commit again.':'分支已更新，请重新打开验证窗口。',
+  'Branch is paused':'分支已暂停，请先恢复监控。',
+  'Wait for the first branch sync':'请等待分支首次同步完成。',
+  'Invalid Lake targets':'Lake 构建目标无效。',
+  'TARGETS accepts Lake targets only':'请仅填写 Lake 构建目标，不能包含命令行选项。',
+  'No closing quotation':'构建目标的引号未闭合。',
+  'Invalid verification options':'验证选项无效。',
+  'Queue item is no longer waiting':'任务已离开等待队列。',
+  'Queue item changed or already finished':'任务已变化或结束。',
+  'Unknown project':'仓库已移除，请刷新页面。',
+  'Unfinished proof or definition (sorryAx)':'存在未完成的证明或定义（sorryAx）。',
+  'Cancelled by user':'用户已取消任务。',
   'Run changed. Refresh and try again.':'本轮已结束或设置已更新，请刷新。',
   'Use 60 to 604800 seconds.':'时限范围为 60 至 604800 秒。',
   'Leave at least 10 seconds remaining.':'调整后至少应剩余 10 秒。',

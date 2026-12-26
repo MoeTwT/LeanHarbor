@@ -37,6 +37,19 @@ LIMIT_RANGES = {
 }
 
 
+VERIFY_MODES = ("inherit", "quick", "daily", "full", "paper")
+QUEUE_POLICIES = ("all", "latest", "hybrid", "manual")
+
+
+def parse_targets(value):
+    if not isinstance(value, str) or any(ord(c) < 32 for c in value):
+        raise ValueError("Invalid Lake targets")
+    targets = shlex.split(value)
+    if any(not t or t.startswith("-") for t in targets):
+        raise ValueError("TARGETS accepts Lake targets only")
+    return targets
+
+
 def valid_duration(value):
     return type(value) is int and 60 <= value <= 604800
 
@@ -126,8 +139,11 @@ def run(*command, cwd=None, capture=False, timeout=180, output=None, transfer=No
             else:
                 out, _ = proc.communicate(timeout=timeout)
         except BaseException:
-            if proc.poll() is None:
+            # A parent can exit while a grandchild still holds the output pipe.
+            try:
                 os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             raise
         if proc.returncode:
             raise sp.CalledProcessError(proc.returncode, command)
@@ -213,20 +229,20 @@ class Harbor:
             raise ValueError("Expected STRICT=yes|no and MATHLIB_CACHE=auto|yes|no")
         self.strict = strict == "yes"
         self.checks = checks.parse(env.get("CHECKS", ""))
-        self.targets = shlex.split(env.get("TARGETS", ""))
-        if any(t.startswith("-") for t in self.targets):
-            raise ValueError("TARGETS accepts Lake targets only")
+        self.targets = parse_targets(env.get("TARGETS", ""))
+        self.verify_mode = env.get("VERIFY_MODE", "inherit")
+        self.queue_policy = env.get("QUEUE_POLICY", "all")
+        if self.verify_mode not in VERIFY_MODES or self.queue_policy not in QUEUE_POLICIES:
+            raise ValueError("Invalid verification mode or queue policy")
+        if env.get("FAIL_FAST", "yes") not in ("yes", "no"):
+            raise ValueError("Expected FAIL_FAST=yes|no")
+        self.fail_fast = env.get("FAIL_FAST", "yes") == "yes"
         self.request = env.get("REQUEST", "")
         ident = hashlib.sha256(f"{self.repo}:{self.branch}".encode()).hexdigest()[:20]
         self.mirror = mirror_root / ident
         self.source = mirror_root / f"{ident}.json"
-        self.work = data_root / ident
-        if self.targets:
-            # Keep explicit target sets separate so their .olean files cannot
-            # contaminate each other's audit when settings are edited.
-            suffix = hashlib.sha256(json.dumps(self.targets).encode()).hexdigest()[:12]
-            self.work = data_root / f"{ident}-{suffix}"
         self.ident = ident
+        self.work = self.work_path(data_root, self.targets)
         reports = Path(env.get("REPORT_ROOT", data_root))
         self.result = reports / f"{ident}.json"
         self.logfile = reports / f"{ident}.log"
@@ -243,6 +259,37 @@ class Harbor:
         self.version_policy = env.get("VERSION_POLICY", "pinned")
         if self.version_policy not in ("pinned", "stable", "preview"):
             raise ValueError("Expected VERSION_POLICY=pinned|stable|preview")
+
+        self.job_options = self.resolve_options()
+
+    def work_path(self, root, targets):
+        # Never mix .olean files for different target sets.
+        if not targets:
+            return root / self.ident
+        suffix = hashlib.sha256(json.dumps(targets).encode()).hexdigest()[:12]
+        return root / f"{self.ident}-{suffix}"
+
+    def resolve_options(self, options=None):
+        """Resolve one-off choices without mutating the long-lived worker."""
+        options = options or {}
+        mode = options.get("mode", "inherit")
+        if mode not in VERIFY_MODES:
+            raise ValueError("Invalid verification mode")
+        if mode == "inherit":
+            mode = self.verify_mode
+        fast = options.get("fail_fast", self.fail_fast)
+        if type(fast) is not bool:
+            raise ValueError("fail_fast must be a boolean")
+        targets = parse_targets(options.get("targets", "")) or self.targets
+        strict, checker = self.strict, self.checker
+        if mode == "quick":
+            strict, checker = False, "no"
+        elif mode == "daily":
+            checker = "no"
+        elif mode in ("full", "paper"):
+            strict, checker = True, "yes"
+        return dict(mode=mode, targets=shlex.join(targets), fail_fast=fast,
+                    strict=strict, leanchecker=checker)
 
     def sync_once(self):
         requests = self.journal.requested(self.ident)
@@ -305,9 +352,20 @@ class Harbor:
             else:
                 rejected.append(ticket["seq"])
         self.journal.reject(rejected, "Commit is not reachable from the configured branch")
-        explicit = {row["sha"] for row in accepted}
-        pins = set(commits) | explicit
+        # A one-off quick/partial request must never replace a branch verification.
+        equivalent = {row["sha"] for row in accepted
+                      if self.resolve_options(json.loads(row["options"] or "{}")) == self.resolve_options()}
+        pin_trial = self.queue_policy == "manual" and self.version_policy != "pinned" and bool(commits)
+        if self.queue_policy == "manual":
+            commits = []
+        elif self.queue_policy == "latest":
+            commits = [c for c in commits if c == sha]
+        pins = set(commits) | {row["sha"] for row in accepted}
+        if pin_trial:
+            pins.add(sha)
         if not pins:
+            # Reconcile queued jobs on policy changes even when the tip is unchanged.
+            self.journal.publish(self.ident, sha, self.request, [], [], policy=self.queue_policy)
             return
         # Anchor queued objects across force pushes and Git garbage collection.
         refs = "".join(f"update refs/leanharbor/{c} {c}\n" for c in pins)
@@ -319,18 +377,29 @@ class Harbor:
                        cwd=self.mirror, capture=True)[:300]
 
         self.journal.publish(self.ident, sha, self.request,
-                             [(c, subject(c)) for c in commits if c not in explicit],
-                             [(subject(row["sha"]), row["seq"]) for row in accepted])
+                             [(c, subject(c)) for c in commits if c not in equivalent],
+                             [(subject(row["sha"]), row["seq"]) for row in accepted],
+                             policy=self.queue_policy)
+
+    def check_cancelled(self, deadline=None):
+        if self.run_id and self.journal.cancelled(self.run_id):
+            raise audit.Cancelled("Cancelled by user")
+        return deadline
 
     def checkout(self, sha):
         output = self.append if self.logfile.exists() else None
-        run("git", "init", "--quiet", str(self.work), output=output)
-        run("git", "fetch", "--quiet", "--no-tags", "--depth=1", self.mirror.as_uri(),
-            "refs/leanharbor/" + sha, cwd=self.work, timeout=600, output=output)
+
+        def git(*args, **kwargs):
+            self.check_cancelled()
+            return run("git", *args, output=output, live_deadline=self.check_cancelled, **kwargs)
+
+        git("init", "--quiet", str(self.work))
+        git("fetch", "--quiet", "--no-tags", "--depth=1", self.mirror.as_uri(),
+            "refs/leanharbor/" + sha, cwd=self.work, timeout=600)
         if run("git", "rev-parse", "FETCH_HEAD", cwd=self.work, capture=True) != sha:
             raise RuntimeError("Wrong commit fetched from mirror")
-        run("git", "checkout", "--quiet", "--detach", "--force", sha, cwd=self.work, output=output)
-        run("git", "clean", "-ffdxq", "-e", "/.lake/", cwd=self.work, output=output)
+        git("checkout", "--quiet", "--detach", "--force", sha, cwd=self.work)
+        git("clean", "-ffdxq", "-e", "/.lake/", cwd=self.work)
         if not (self.work / "lean-toolchain").is_file():
             raise RuntimeError("Missing lean-toolchain at repository root")
         if not any((self.work / f"lakefile.{ext}").is_file() for ext in ("toml", "lean")):
@@ -359,7 +428,8 @@ class Harbor:
             return
         record(self.result, state, self.last, request=self.request, stage=name, run_id=self.run_id,
                dependencies_info=self.dependencies_info,
-               started=self.started, attempt=self.attempts, leanchecker=self.checker, download=download,
+               started=self.started, attempt=self.attempts, options=self.job_options,
+               leanchecker=self.job_options["leanchecker"], download=download,
                audit_progress=audit_progress, replay_status=self.replay_status, limits=self.limits,
                timing=self.timing)
 
@@ -369,6 +439,10 @@ class Harbor:
             self.journal.dependencies(self.run_id, self.dependencies_info)
 
     def build(self, sha):
+        options = self.job_options
+        checker = options["leanchecker"]
+        strict = options["strict"]
+        targets = parse_targets(options["targets"])
         self.checkout(sha)
         started = time.monotonic()
         deadline = started + self.timeout
@@ -385,6 +459,7 @@ class Harbor:
 
         def check(*cmd, stage=None, replay_modules=()):
             nonlocal replay, deadline, last_poll
+            self.check_cancelled()
             if stage:
                 step = stage
             elif cmd[0] == "lean":
@@ -420,6 +495,7 @@ class Harbor:
                 if now - last_poll < 0.5 and now < previous:
                     return previous
                 last_poll = now
+                self.check_cancelled()
                 change = read(REGISTRY.with_name(f"{self.ident}.deadline.json"))
                 if (not isinstance(change, dict) or change.get("run_id") != self.run_id
                         or change.get("revision") != self.timing["revision"] + 1):
@@ -485,19 +561,32 @@ class Harbor:
             versions.check_prepared(self.work, self.upgrade_target)
             self.capture_versions(sha)
         fetch_mathlib(self.work, self.cache, check)
-        if not self.targets:
+        if not targets:
             check("lake", "check-build")
         # Build first so warning-only failures (in particular sorry) still have
         # current .olean files available for the declaration report.
-        check("lake", "build", *self.targets)
+        check("lake", "build", *targets)
         # Lake can create a manifest even if the repository did not ship one.
         self.capture_versions(sha)
         if self.upgrade_target:
             versions.check_prepared(self.work, self.upgrade_target)
+        if options["mode"] == "quick":
+            self.append("[Quick] Build only. No declaration audit, replay, strict or custom checks.\n")
+            return
         self.stage("audit")
         self.append("\n[Audit] Looking for compiled project modules\n")
-        self.audit = audit.run_audit(self.work, check, self.checker)
+        try:
+            self.audit = audit.run_audit(self.work, check, checker, fail_fast=strict and options["fail_fast"])
+        except audit.Cancelled as exc:
+            if exc.report is not None:
+                self.audit = exc.report
+                self.audit.update(options=options, limits=self.limits, leanchecker_mode=checker)
+                self.replay_status = self.audit["leanchecker"]
+                if replay is not None:
+                    self.audit["replay"] = replay
+            raise
         report = self.audit
+        report["options"] = options
         report["limits"] = self.limits
         report["toolchain"] = self.dependencies_info.get("lean")
         if report["toolchain"] == "v4.36.0" and report.get("leanchecker_exit_code") in (139, -11):
@@ -508,24 +597,29 @@ class Harbor:
         if replay is not None:
             report["replay"] = replay
         self.replay_status = report["leanchecker"]
-        report["leanchecker_mode"] = self.checker
+        report["leanchecker_mode"] = checker
         if self.checks:
             report["checks"] = [dict(command=shlex.join(argv), state="SKIP") for argv in self.checks]
         self.append(f"Audit: {report['theorem_count']} theorems, {report['unfinished_count']} "
                     f"unfinished, leanchecker={report['leanchecker']}\n")
         if report["errors"]:
-            if self.replay_status == "unavailable" and self.checker == "yes":
+            if self.replay_status == "unavailable" and checker == "yes":
                 self.stage("replay")
             raise RuntimeError("; ".join(report["errors"]))
-        if self.strict and not report["ok"]:
+        if strict and not report["ok"]:
+            if report.get("stopped_early"):
+                self.append("[Audit] Fast fail: unfinished declaration. Remaining checks skipped.\n")
             self.stage("audit")
             raise RuntimeError("Unfinished proof or definition (sorryAx)")
-        if self.strict:
-            check("lake", "--wfail", "build", *self.targets)
+        if strict:
+            check("lake", "--wfail", "build", *targets)
         for index, argv in enumerate(self.checks):
             item = report["checks"][index]
             try:
                 check(*argv, stage=f"checks:{index + 1}/{len(self.checks)}")
+            except audit.Cancelled:
+                item["state"] = "CANCELLED"
+                raise
             except Exception:
                 item["state"] = "FAIL"
                 raise
@@ -558,19 +652,40 @@ class Harbor:
         self.logfile.write_text(f"→ {self.repo}  {self.branch}  {sha}\n")
         self.stage("checkout")
         log("START", self.repo, self.branch, sha, "attempt", self.attempts)
+        original_work = self.work
         try:
-            self.build(sha)
+            options = self.job_options
+            self.append(f"[Run] Mode {options['mode']} | targets {options['targets'] or 'default'}"
+                        f" | strict {options['strict']} | replay {options['leanchecker']}"
+                        f" | fast fail {options['fail_fast']}\n")
+            self.check_cancelled()
+            with ExitStack() as stack:
+                if options["mode"] == "paper":
+                    self.work = Path(stack.enter_context(tempfile.TemporaryDirectory(
+                        prefix="leanharbor-paper-", dir=original_work.parent)))
+                elif (targets := parse_targets(options["targets"])) != self.targets:
+                    self.work = self.work_path(original_work.parent, targets)
+                self.build(sha)
+                self.check_cancelled()
+        except audit.Cancelled as exc:
+            state, summary = "CANCELLED", str(exc)
+            step = read(self.result).get("stage", "checkout")
         except Exception as exc:
             state, summary = "FAIL", str(exc)
             step = read(self.result).get("stage", "checkout")
         else:
             state, summary, step = "PASS", "", "done"
+        finally:
+            self.work = original_work
         self.append(f"\n{state}  {summary or sha}\n")
-        self.stage(step, state)
+        self.journal.stage(self.run_id, step)
         elapsed = round((time.monotonic() - clock) * 1000)
-        self.journal.finish(self.run_id, state, elapsed, self.logfile.read_text(errors="replace"),
-                            self.audit, summary)
-        log(state, sha, summary)
+        final = self.journal.finish(self.run_id, state, elapsed, self.logfile.read_text(errors="replace"),
+                                    self.audit, summary)
+        if final != state:
+            self.append("\nCANCELLED  Cancelled by user\n")
+        self.progress(step, final)
+        log(final, sha, summary)
         return True
 
     def upgrade_once(self):
@@ -590,6 +705,7 @@ class Harbor:
         if (previous["sha"], previous.get("target"), previous.get("request")) == (sha, target, self.request):
             return False
         trial = copy.copy(self)
+        trial.job_options = trial.resolve_options()
         trial.result = self.upgrade_path
         trial.logfile = trial.result.with_suffix(".log")
         trial.upgrade_target = target
@@ -633,10 +749,11 @@ class Harbor:
                 # labelled separately from the latest branch result.
                 latest = self.journal.history(dict(repo=self.repo, branch=self.branch,
                                                    sha=source["sha"], limit=1))["runs"]
-                state = latest[0]["state"] if latest else "PENDING"
+                state = latest[0]["state"] if latest else "WAIT"
         comparison = versions.describe(self.mirror.parent, source.pop("version_info", None) or {}, self.version_policy)
         return dict(repo=self.repo, branch=self.branch, state=state, source=source,
                     version_policy=self.version_policy, versions=comparison,
+                    latest_full=self.journal.latest_full(self.ident, source["sha"]) if source["sha"] else None,
                     result=result, pending=pending)
 
 
@@ -653,7 +770,8 @@ def projects(path=REGISTRY):
 
 def from_project(project):
     env = dict(os.environ)
-    for key in ("repo", "branch", "targets", "checks", "strict", "mathlib_cache", "poll_seconds", "request", "version_policy"):
+    for key in ("repo", "branch", "targets", "checks", "strict", "mathlib_cache", "poll_seconds", "request", "version_policy",
+                "verify_mode", "queue_policy", "fail_fast"):
         if key in project:
             env[key.upper()] = str(project[key])
     for key, (low, high) in LIMIT_RANGES.items():

@@ -189,6 +189,15 @@ class TestClient(unittest.TestCase):
         self.assertEqual(len(trimmed["log"]), 8192)
         self.assertNotIn("theorems", trimmed["audit"])
 
+    def test_queue_modes_and_cancelled_ticket(self):
+        self.api.replies["/api/queue"] = {"jobs": []}
+        self.assertEqual(json.loads(self.cli("queue", "a"*20).stdout), {"jobs": []})
+        self.cli("verify", "example/lean", "main", SHA, "--mode", "quick", "--targets", "Mini", "--no-fail-fast")
+        self.assertEqual(self.api.calls[-1][3], dict(repo="example/lean", branch="main", sha=SHA,
+                                                    mode="quick", targets="Mini", fail_fast=False))
+        self.ticket.update(state="CANCELLED", run_id=None)
+        self.cli("request", "job1", code=1)
+
     def test_exact_sha_and_exit_codes(self):
         args = ("verify", "example/lean", "feature/proof", SHA.upper(), "--wait", "5")
         result = json.loads(self.cli(*args).stdout)
@@ -258,7 +267,7 @@ class TestClient(unittest.TestCase):
 
     def test_about_mcp_and_older_server(self):
         old = json.loads(self.cli("about").stdout)
-        self.assertEqual(old["client_version"], "0.5.4")
+        self.assertEqual(old["client_version"], "0.6.0")
         self.assertIsNone(old["version"])
         self.assertIsNone(old["update_available"])
         about = {"version": "0.5.4", "latest": "0.5.3", "update_available": False,
@@ -268,7 +277,7 @@ class TestClient(unittest.TestCase):
                    "params": {"name": "leanharbor_about"}}
         response = json.loads(self.cli("mcp", payload=json.dumps(message) + "\n").stdout)["result"]
         self.assertFalse(response["isError"])
-        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "0.5.4"})
+        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "0.6.0"})
         self.assertEqual(self.api.calls, [("GET", "/api/state", {}, None)] * 2)
 
     def test_versions_filters_and_selected_trial_over_mcp(self):
@@ -420,9 +429,9 @@ class TestClient(unittest.TestCase):
         replies = [json.loads(line) for line in self.cli("mcp", payload=wire).stdout.splitlines()]
         self.assertEqual([x["id"] for x in replies], [1, 2, 3, 4, 5])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.5.4")
+        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.6.0")
         tools = {t["name"]: t for t in replies[1]["result"]["tools"]}
-        self.assertEqual(len(tools), 7)
+        self.assertEqual(len(tools), 8)
         self.assertTrue(tools["leanharbor_about"]["annotations"]["readOnlyHint"])
         self.assertTrue(tools["leanharbor_versions"]["annotations"]["readOnlyHint"])
         self.assertIn("example/lean", replies[2]["result"]["content"][0]["text"])

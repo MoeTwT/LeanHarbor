@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Required, TypedDict
 from urllib.parse import urlencode, urlsplit
 
-CLIENT_VERSION = "0.5.4"
+CLIENT_VERSION = "0.6.0"
 
 
 class ClientError(Exception):
@@ -292,6 +292,11 @@ class Client:
             rows.append(row)
         return rows
 
+    def queue(self, id):
+        if not re.fullmatch("[a-f0-9]{20}", id):
+            raise ClientError("Expected a project ID from leanharbor_projects")
+        return self.api("queue?" + urlencode({"id": id}))
+
     def history(self, **filters):
         if not 1 <= filters.get("limit", 20) <= 100 or filters.get("offset", 0) < 0:
             raise ClientError("Expected limit 1..100 and offset >= 0")
@@ -372,7 +377,7 @@ class Client:
                 sha = actual
                 result["request"] = ticket
                 state = result["state"]
-                if state in ("PASS", "FAIL", "INTERRUPTED", "ERROR"):
+                if state in ("PASS", "FAIL", "INTERRUPTED", "CANCELLED", "ERROR"):
                     if result.get("run_id"):
                         run = run or self.report(result["run_id"], timeout=timeout())
                         if (check_sha(run["sha"]) != sha or run["state"] != state
@@ -397,9 +402,13 @@ class Client:
             result["run_id"] = run_id
         return result
 
-    def verify(self, repo, branch, sha, wait=0):
+    def verify(self, repo, branch, sha, wait=0, mode=None, targets=None, fail_fast=None):
         sha = check_sha(sha)
-        ticket = self.api("verify", {"repo": repo, "branch": branch, "sha": sha})
+        if mode is not None and mode not in MODES:
+            raise ClientError("Unknown verification mode")
+        overrides = dict(mode=mode, targets=targets, fail_fast=fail_fast)
+        ticket = self.api("verify", {"repo": repo, "branch": branch, "sha": sha,
+                                     **{k: v for k, v in overrides.items() if v is not None}})
         if check_sha(ticket["sha"]) != sha:
             raise ClientError("Submission SHA mismatch")
         request = identifier(ticket["request"])
@@ -411,6 +420,7 @@ class Client:
 # The same argument names are used by argparse and MCP.
 class Argument(TypedDict, total=False):
     type: Required[str]
+    enum: list[str]
     minLength: int
     pattern: str
     minimum: int
@@ -419,6 +429,7 @@ class Argument(TypedDict, total=False):
     description: str
 
 
+MODES = ["inherit", "quick", "daily", "full", "paper"]
 STRING: Argument = {"type": "string", "minLength": 1}
 SHA_ARG: Argument = {**STRING, "pattern": "^[a-fA-F0-9]{40}$"}
 WAIT: Argument = {"type": "integer", "minimum": 0, "maximum": 45, "default": 0,
@@ -435,6 +446,8 @@ TOOLS: dict[str, tuple[str, dict[str, Argument], list[str]]] = {
                  {"repo": STRING, "branch": STRING,
                   "id": {**STRING, "pattern": "^[a-fA-F0-9]{20}$",
                          "description": "Project ID from leanharbor_projects, not a run ID."}}, []),
+    "queue": ("Read running and waiting jobs for a project id from leanharbor_projects.",
+              {"id": STRING}, ["id"]),
     "history": ("List historical checks, optionally filtered by repository, branch, SHA prefix or state.",
                 {"repo": STRING, "branch": STRING, "sha": STRING, "state": STRING,
                  "limit": {"type": "integer", "minimum": 1, "maximum": 100},
@@ -444,7 +457,9 @@ TOOLS: dict[str, tuple[str, dict[str, Argument], list[str]]] = {
                {"id": STRING, "full": {"type": "boolean"}}, ["id"]),
     "verify": (("Start a fresh check of an already pushed, trusted commit on a monitored branch. "
                 "Supply owner/repo, the exact branch and full SHA. This runs repository code on the NAS."),
-               {"repo": STRING, "branch": STRING, "sha": SHA_ARG, "wait": WAIT},
+               {"repo": STRING, "branch": STRING, "sha": SHA_ARG, "wait": WAIT,
+                "mode": {**STRING, "enum": MODES, "description": "quick builds only, daily skips replay, full requires strict replay, paper starts clean."},
+                "targets": STRING, "fail_fast": {"type": "boolean"}},
                ["repo", "branch", "sha"]),
     "request": (("Poll the request ticket returned by leanharbor_verify. For automatic runs "
                  "prefer leanharbor_report(id). A run ID is also accepted here. Check the SHA. "
@@ -529,7 +544,10 @@ def main():
             if key in required:
                 tool.add_argument(key)
             elif rule["type"] == "boolean":
-                tool.add_argument("--" + key, action="store_true")
+                if key == "fail_fast":
+                    tool.add_argument("--fail-fast", action=argparse.BooleanOptionalAction, default=argparse.SUPPRESS)
+                else:
+                    tool.add_argument("--" + key, action="store_true")
             else:
                 tool.add_argument("--" + key, type=int if rule["type"] == "integer" else str,
                                   default=argparse.SUPPRESS, help=rule.get("description"))
@@ -562,7 +580,7 @@ def main():
     if name in ("request", "verify"):
         if value.get("timed_out"):
             return 3
-        if value.get("state") in ("FAIL", "ERROR", "INTERRUPTED"):
+        if value.get("state") in ("FAIL", "ERROR", "INTERRUPTED", "CANCELLED"):
             return 1
     return 0
 

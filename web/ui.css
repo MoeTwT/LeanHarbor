@@ -557,3 +557,42 @@ form p,.error:not(:empty){margin-top:16px}
 #liveTime{justify-content:space-between;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
 #liveTime button,.timeChoices button{font-size:13px;padding:7px 12px}
 #timePreview{color:var(--brand);font-weight:600}
+
+/* Per-run verification options and the branch queue */
+.CANCELLED{color:var(--muted);background:var(--step)}
+.detailHead,.detailHead .actions{flex-wrap:wrap}
+.detailHead .actions{margin-left:auto}
+.modeScope{color:var(--brand);font-weight:550;overflow-wrap:anywhere}
+#meta .fullResult{color:var(--brand);font-size:inherit;padding:3px 7px;background:var(--tint);white-space:normal}
+#settings .modeHint,#runHint{margin:6px 0 0;font-size:12px}
+#runHint{background:var(--subtle);border-radius:8px;padding:9px 11px}
+#startBranch,#queueBranch{margin:3px 0;overflow-wrap:anywhere}
+#queueDialog{width:min(720px,94vw);max-height:88dvh;padding:20px 23px}
+#queueDialog[open]{display:flex;flex-direction:column}
+#queueJobs{margin-top:14px;overflow-y:auto;overscroll-behavior:contain;border-block:1px solid var(--line)}
+#queueJobs article,.jobInfo>div,.jobActions{display:flex;align-items:center;gap:10px}
+#queueJobs article{padding:13px 0;justify-content:space-between}
+#queueJobs article+article{border-top:1px solid var(--line)}
+.jobInfo{display:grid;gap:4px;min-width:0;font-size:13px}
+.jobInfo strong{font-weight:550;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.jobInfo small{overflow-wrap:anywhere;font-size:12px}
+.jobActions{gap:3px}
+.jobActions button{padding:9px}
+.jobActions [data-action=cancel]{margin-left:5px}
+#queueJobs .emptyQueue{text-align:center;padding:35px 0}
+#queueCount{margin-right:auto}
+#queueDialog .dialogFoot{margin-top:15px;flex-wrap:wrap}
+#startError,#queueError{overflow-wrap:anywhere}
+@media(max-width:550px){
+ #settings .policyRow{grid-template-columns:1fr;gap:0}
+ #queueDialog{padding:14px}
+ #queueJobs article{display:block}
+ .jobActions{justify-content:flex-end;margin-top:6px}
+ .jobInfo>div{flex-wrap:wrap}
+ #detail .detailHead .actions{justify-content:space-between;gap:2px}
+ #detail .detailHead .actions button{padding-inline:6px;gap:4px}
+ #runForm .dialogFoot{flex-wrap:wrap}
+}
+@media(max-width:410px){
+ #detail .detailHead .actions :is(#openQueue,#branchHistory,#run) svg{display:none}
+}

@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 0.5.9](CHANGELOG.md)
+[Version 0.6.0](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -14,6 +14,26 @@ After checkout, use **Adjust time limits** for the active verification. Quick ad
 
 Use the appearance menu next to the language button to follow your system or choose Light or Dark. The preference is saved in this browser.
 
+## Verification modes and queue
+
+**Upgrade from 0.5.9.** Wait for active runs to finish. Stop all three services and back up the volumes. Keep the existing project and volumes, then upgrade web, sync and verify together. Startup migrates the journal to SQLite schema v4. Historical runs retain their original data without mode information.
+
+Use **Verify now** to queue the displayed commit, even during a run. Override the mode, Lake targets or early stopping for this job only. Unspecified values follow branch settings at claim time. Each target set uses a separate build cache and can consume additional disk space.
+
+| VERIFY_MODE | Scope |
+| --- | --- |
+| inherit (default) | Existing strictness, checker and custom steps |
+| quick | Build only. Skip audit, replay, strict and custom checks |
+| daily | Build, audit, configured strictness and custom checks. Skip replay |
+| full | Require strict checks and kernel replay for the selected targets, then run configured custom steps |
+| paper | Full verification in a fresh temporary checkout with existing toolchain and Mathlib cache policy |
+
+Even a clean replay covers the selected targets only. It cannot establish that the statement matches a paper or reject every custom axiom. History records the scope. With strict checks, `FAIL_FAST=yes` stops before replay on unfinished proofs or definitions and retains the audit. Setting it to `no` allows replay before the final verdict.
+
+**Queue** lets you move a job to the top, move it up or down, cancel one job or clear waiting jobs. An active cancellation takes effect on verifier acknowledgement and prevents automatic retry. Scheduling changes apply at sync and preserve active runs and manual requests. `QUEUE_POLICY=all` checks every commit by default. `latest` supersedes older waiting automatic jobs. `hybrid` builds older queued commits in quick mode and applies the branch mode to the tip. `manual` continues syncing and drops waiting automatic jobs.
+
+[GitHub Actions](.github/workflows/ci.yml) checks the application on pushes and pull requests using temporary repositories without NAS credentials. Run the unit suite with `python3 -m unittest discover -s tests`. The workflow also exercises real Lean, Chromium and the container.
+
 ## Versions and updates
 
 Open **About** to see the running LeanHarbor release, links to [GitHub](https://github.com/MoeTwT/LeanHarbor) and [Docker Hub](https://hub.docker.com/r/lolipix/leanharbor), and the Lean and Mathlib pins for any monitored branch. Expand the dependency list to see up to 100 entries from `lake-manifest.json`. Dependencies without a recognized release tag show the locked Git revision when available. Compare the branch SHA with the checkout SHA before drawing conclusions about an active run. New runs save their own snapshot in history.
@@ -24,7 +44,7 @@ Open **About** to see the running LeanHarbor release, links to [GitHub](https://
 
 - **Pinned** is the default. Normal verification always uses the committed project files.
 - In **Edit repository**, optionally enable **Stable trials** or **Trials including RCs**. LeanHarbor checks the Mathlib release's own toolchain before selecting a pair. A trial needs a supported direct Git dependency on official Mathlib with a literal version tag. A stale lookup or a downgrade never starts a trial.
-- The verifier takes ready commit jobs first. A trial runs `lake update mathlib`, builds and checks a disposable checkout. It can consume substantial space and delay incoming jobs. The same verifier and toolchain cache are shared, so only enable trials for trusted code. The latest trial has its own log and result. To retry, use **Verify now**. To adopt the change, commit the updated pins and manifest yourself.
+- The verifier takes ready commit jobs first. A trial runs `lake update mathlib`, builds and checks a disposable checkout. It can consume substantial space and delay incoming jobs. The same verifier and toolchain cache are shared, so only enable trials for trusted code. The latest trial has its own log and result. **Verify now** queues a regular run only. To adopt the change, commit the updated pins and manifest yourself.
 - Update the local [MCP client](docs/CODEX.md) for `leanharbor_about` and `leanharbor_versions`.
 
 ## Following a proof audit
@@ -102,7 +122,7 @@ Open [the local dashboard](http://127.0.0.1:8787) and sign in. For NAS access se
 
 Filter by repository, branch, SHA prefix and outcome. Each attempt records the commit, message, timing, output, source locations and a downloadable JSON report. The journal volume keeps a SQLite database across service restarts. It stores compressed rolling log tails (about 1–2 MiB per run before compression) and audits. Removing a branch keeps its history. There is no automatic expiry. Monitor disk space and stop all services before backing up registry and journal volumes.
 
-On first sync only the tip is queued. A fast-forward enqueues every newly reachable commit, including those between polls. A rewritten branch queues its new tip. Commits already unreachable before polling cannot be recovered. Interrupted automatic jobs are requeued on restart. Explicit requests become terminal and may be submitted again.
+With the default policy, only the tip is queued on first sync. A fast-forward enqueues every newly reachable commit, including those between polls. A rewritten branch queues its new tip. Commits already unreachable before polling cannot be recovered. Interrupted automatic jobs are requeued on restart. Explicit requests become terminal and may be submitted again.
 
 After a successful Lake build, Lean inspects compiled project modules with corresponding sources, records direct theorem edges, collects transitive axioms and flags unfinished proofs and definitions. The dashboard displays the graph and permits inspection of custom axioms. Explicit target sets use separate working directories. Nonstandard layouts, stale modules with surviving source files and files outside the build can affect coverage. A failed compilation has no declaration audit.
 

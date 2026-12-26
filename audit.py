@@ -120,7 +120,12 @@ def _roots(modules):
             yield name
 
 
-def run_audit(work: Path, check, mode: str = "auto") -> dict:
+class Cancelled(Exception):
+    """User cancellation, separate from a failed declaration or checker error."""
+    report = None
+
+
+def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False) -> dict:
     """Call check(*argv) in work, using the same timeout and logs as the build."""
     if mode not in ("yes", "no", "auto"):
         raise ValueError("Expected leanchecker mode auto, yes or no")
@@ -145,6 +150,10 @@ def run_audit(work: Path, check, mode: str = "auto") -> dict:
         report["theorem_count"] = len(rows)
         report["unfinished_count"] = sum(t["unfinished"] for t in rows)
         report["axioms"] = sorted({a for t in rows for a in t["axioms"]})
+        if fail_fast and (report["unfinished_count"] or report["unfinished_definitions"]):
+            # Keep the complete declaration report even when replay is skipped.
+            report["stopped_early"] = True
+            return report
         if mode != "no":
             if data["checker_available"]:
                 report["leanchecker"] = "failed"
@@ -154,6 +163,11 @@ def run_audit(work: Path, check, mode: str = "auto") -> dict:
                 report["leanchecker"] = "unavailable"
                 if mode == "yes":
                     report["errors"].append("leanchecker required but unavailable in this toolchain")
+    except Cancelled as exc:
+        if report["leanchecker"] == "failed":
+            report["leanchecker"] = "cancelled"
+        exc.report = report
+        raise
     except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as exc:
         if report["leanchecker"] == "failed" and isinstance(exc, subprocess.CalledProcessError):
             report["leanchecker_exit_code"] = exc.returncode

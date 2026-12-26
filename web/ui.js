@@ -1,6 +1,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const icons = {
+  queue:'M9 5h12M9 12h12M9 19h12M3 5h1m-1 7h1m-1 7h1',
+  top:'M4 4h16M12 21V8m-6 6 6-6 6 6', up:'M12 21V4m-7 7 7-7 7 7',
   external:'M5 19 19 5M6 5h13v13',
   about:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5m0-9v.5',
   grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
@@ -26,7 +28,7 @@ const icon = name => '<svg width="17" height="17" viewBox="0 0 24 24" stroke="cu
 document.querySelectorAll('[data-icon]').forEach(el => el.insertAdjacentHTML('afterbegin',icon(el.dataset.icon)));
 const esc = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const names = {
-  INTERRUPTED:tr('已中断','Interrupted'),PASS:tr('已通过','Passed'),FAIL:tr('验证失败','Failed'),
+  CANCELLED:tr('已取消','Cancelled'),INTERRUPTED:tr('已中断','Interrupted'),PASS:tr('已通过','Passed'),FAIL:tr('验证失败','Failed'),
   RUNNING:tr('验证中','Running'),PAUSED:tr('已暂停','Paused'),ERROR:tr('同步失败','Sync failed'),
   STALE:tr('同步超时','Sync timeout'),PENDING:tr('排队中','Queued'),WAIT:tr('等待同步','Awaiting sync')
 };
@@ -40,7 +42,11 @@ const checkLines = text => (text||'').split('\n').filter(line=>line.trim()).leng
 const checkerModes = {inherit:tr('继承容器设置','Container default'),auto:tr('自动','Auto'),yes:tr('强制开启','Required'),no:tr('关闭','Off')};
 const attemptLabel = n => tr('第 '+n+' 次验证','Attempt '+n);
 const problem = p => ['FAIL','ERROR','STALE'].includes(p.state);
-const badge = p => '<span class="badge '+esc(p.state)+'"><i></i>'+esc(names[p.state] || tr('未知','Unknown'))+'</span>';
+function badge(p) {
+  const manual=p.state==='WAIT' && p.source?.sha && p.queue_policy==='manual';
+  const name=manual?tr('待手动验证','Manual run needed'):names[p.state];
+  return '<span class="badge '+esc(p.state)+'"><i></i>'+esc(name||tr('未知','Unknown'))+'</span>';
+}
 const short = sha => sha ? sha.slice(0,8) : '—';
 const fmt = sec => new Date(sec*1000).toLocaleTimeString(tr('zh-CN','en-GB'),{hourCycle:'h23'});
 const elapsed = sec => sec >= 3600 ? Math.floor(sec/3600)+tr(' 小时 ','h ')+Math.floor(sec%3600/60)+tr(' 分 ','m ')+sec%60+tr(' 秒','s') : sec < 60 ? sec+tr(' 秒','s') : Math.floor(sec/60)+tr(' 分 ','m ')+sec%60+tr(' 秒','s');
@@ -53,6 +59,7 @@ function toast(text) {
   clearTimeout(toastTimer); toastTimer=setTimeout(()=>$('toast').hidden=true,2800);
 }
 function lock(message='') {
+  $('queueDialog').close(); $('runDialog').close();
   resetHistory(); $('nav').hidden=true;
   clearTimeout(timer); sequence++; $('login').hidden=false; $('session').hidden=true;
   document.querySelector('main').hidden=true; $('editor').close(); $('timeDialog').close(); $('loginError').textContent=message;
@@ -444,36 +451,45 @@ function renderDetail(p,data) {
   $('info').innerHTML='<h2>'+esc(p.repo)+'</h2>'+badge(p);
   $('meta').innerHTML='<span>'+icon('branch')+esc(p.branch)+'</span><code>'+icon('commit')+esc(short(s.sha))+'</code><span>'+icon('clock')+(s.timestamp?tr('同步检查 ','Last checked ')+fmt(s.timestamp):tr('尚未同步','Not synced yet'))+'</span>';
   if(p.has_token) $('meta').insertAdjacentHTML('beforeend','<span class="credentialStatus">'+tr('已配置分支令牌','Branch token set')+'</span>');
+  const behind=r.sha && s.sha && r.sha!==s.sha;
+  const relevant=p.state==='RUNNING'||(!behind && ['FAIL','PASS','CANCELLED'].includes(p.state));
+  const options=(relevant && r.options)||{}, mode=options.mode||p.verify_mode||'inherit';
+  const quick=mode==='quick';
+  const scope=scopeText(options);
+  if(scope && relevant) $('meta').insertAdjacentHTML('beforeend','<span class="modeScope">'+esc(scope)+'</span>');
+  if(p.latest_full && p.latest_full.id!==r.run_id) {
+    const full=p.latest_full;
+    $('meta').insertAdjacentHTML('beforeend','<button class="plain fullResult" data-run="'+esc(full.id)+'">'+tr('最新提交完整验证','Full check at tip')+' · '+esc(names[full.state])+icon('next')+'</button>');
+  }
   const policy=checkerModes[p.leanchecker]||checkerModes.inherit;
-  const effective=p.state==='RUNNING' && checkerModes[r.leanchecker];
-  const note=effective && effective!==policy?tr('（本次'+effective+'）',' (this run: '+effective+')'):'';
-  $('meta').insertAdjacentHTML('beforeend','<span>'+tr('内核复检','Kernel replay')+' · '+esc(policy+note)+'</span>');
+  const checker=checkerModes[options.leanchecker] || (relevant && checkerModes[r.leanchecker]) ||
+      (mode==='daily'?checkerModes.no:['full','paper'].includes(mode)?checkerModes.yes:policy);
+  if(!quick) $('meta').insertAdjacentHTML('beforeend','<span>'+tr('内核复检','Kernel replay')+' · '+esc(checker)+'</span>');
   renderLiveTime(p,data.now);
   renderVersions(p,data.now);
   renderTransfer(p);
   renderAuditProgress($('auditProgress'),r,data.now);
   if(p.state!=='RUNNING') $('auditProgress').hidden=true;
-  const behind = r.sha && s.sha && r.sha!==s.sha;
   const pending = Math.max(0, (p.pending || 0) - (p.state==='RUNNING' ? 1 : 0));
   $('queue').hidden=!pending&&!behind;
   const previousLabel=p.state==='RUNNING'?tr('正在验证 ','Verifying '):tr('当前日志对应 ','Logs for ');
   $('queue').textContent=[behind?previousLabel+short(r.sha)+tr('，分支最新提交 ',', latest commit ')+short(s.sha):'',pending?pending+tr(' 个提交等待验证',pending===1?' commit queued':' commits queued'):''].filter(Boolean).join(' · ');
   $('pause').innerHTML=icon(p.paused?'play':'pause')+(p.paused?tr('恢复监控','Resume monitoring'):tr('暂停监控','Pause monitoring'));
-  $('run').disabled=p.paused||p.state==='RUNNING';
-  const relevant=p.state==='RUNNING'||(!behind && ['FAIL','PASS'].includes(p.state));
+  $('run').disabled=p.paused||!s.sha;
   const flow=stages.filter(([key])=>key!=='done'
-    && !(key==='targets' && p.targets) && !(key==='cache' && p.mathlib_cache==='no')
-    && !(key==='strict' && p.strict==='no' && r.stage!=='strict'));
+    && !(quick && ['audit','replay','strict'].includes(key))
+    && !(key==='targets' && (options.targets??p.targets)) && !(key==='cache' && p.mathlib_cache==='no')
+    && !(key==='strict' && !(options.strict??(['full','paper'].includes(mode)||p.strict!=='no')) && r.stage!=='strict'));
   const checks=relevant && checkProgress(r.stage);
-  if(p.checks || checks) flow.push(['checks',tr('自定义验证','Custom checks')]);
-  const at=p.state==='PASS'?flow.length:relevant?flow.findIndex(([k])=>k===(checks?'checks':r.stage)):-1;
+  if(!quick && (p.checks || checks)) flow.push(['checks',tr('自定义验证','Custom checks')]);
+  const at=relevant && p.state==='PASS'?flow.length:relevant?flow.findIndex(([k])=>k===(checks?'checks':r.stage)):-1;
   $('stages').innerHTML=flow.map(([key,name],i)=>{
-    let phase=i<at?'complete':i===at?(problem(p)?'failed':'busy'):'';
+    let phase=i<at?'complete':i===at?(p.state==='CANCELLED'?'skipped':problem(p)?'failed':'busy'):'';
     if(key==='replay' && r.stage!=='replay') {
       const replay=relevant?r.replay_status:null;
       if(replay==='passed') phase='complete';
       else if(replay==='failed') phase='failed';
-      else if(replay==='disabled' || (!replay && (r.leanchecker||p.leanchecker)==='no')) {
+      else if(replay==='disabled' || (!replay && checker===checkerModes.no)) {
         phase='skipped'; name=tr('复检关闭','Replay off');
       } else if(replay==='unavailable') {
         phase='skipped'; name=tr('复检不可用','No checker');
@@ -518,7 +534,7 @@ async function mutate(action,data) {
   toast(({
     add:tr('仓库已添加','Repository added'),edit:tr('设置已保存','Settings saved'),
     pause:tr('已暂停后续任务','Future runs paused'),resume:tr('已恢复监控','Monitoring resumed'),
-    remove:tr('已移除仓库','Repository removed'),run:tr('已请求同步并重新验证','Sync and verification requested')
+    remove:tr('已移除仓库','Repository removed')
   })[action]);
 }
 const repoName = value => value.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');
@@ -592,6 +608,10 @@ function editor(p) {
   if(p) for(const el of $('settings').elements) if(el.name) el.value=p[el.name]??'';
   $('settings').elements.leanchecker.value=p?.leanchecker || 'inherit';
   $('settings').elements.version_policy.value=p?.version_policy || 'pinned';
+  $('verifyMode').value=p?.verify_mode||'inherit';
+  $('queuePolicy').value=p?.queue_policy||'all';
+  $('failFast').value=p?.fail_fast||'yes';
+  showPolicy();
   $('unsafeToken').hidden=safeTransport;
   $('credentials').open=false;
   $('limits').open=false; updateLimitState();
@@ -639,7 +659,186 @@ $('edit').onclick=()=>editor(current());
 document.querySelectorAll('.close').forEach(btn=>btn.onclick=()=>$('editor').close());
 $('remove').onclick=()=>{if(confirm(tr('移除这个仓库的监控？正在运行的验证会完成，本地缓存和远程仓库将保留。','Stop monitoring this repository? Active runs will finish. The local cache and remote repository will be kept.'))) mutate('remove',{id:editing}).catch(e=>toast(e.message));};
 $('pause').onclick=()=>mutate(current().paused?'resume':'pause',{id:selected}).catch(e=>toast(e.message));
-$('run').onclick=()=>mutate('run',{id:selected}).catch(e=>toast(e.message));
+const modes={
+  inherit:tr('按配置验证','Configured'),
+  quick:tr('快速验证','Quick build'),
+  daily:tr('日常验证','Daily'),
+  full:tr('完整验证','Full'),
+  paper:tr('论文级验证','Paper')
+};
+const modeHints={
+  inherit:tr('使用分支的严格模式和内核复检设置。','Uses the branch settings for strict checks and kernel replay.'),
+  quick:tr('仅构建所选目标，跳过声明审计、内核复检和自定义步骤。','Builds only the selected targets. Skips the audit, replay and custom checks.'),
+  daily:tr('构建并审计声明，按分支设置执行严格检查和自定义步骤，跳过内核复检。','Builds and audits declarations with branch strictness and custom checks. Skips replay.'),
+  full:tr('对所选目标强制执行严格检查和内核复检。','Requires strict checks and kernel replay for the selected targets.'),
+  paper:tr('在干净的工作目录中完整验证所选目标，耗时可能更长。','Runs full checks on the selected targets in a clean workspace. This may take longer.')
+};
+const policies={
+  all:tr('逐个验证','Every commit'),
+  latest:tr('仅最新提交','Latest only'),
+  hybrid:tr('旧提交快速验证','Hybrid'),
+  manual:tr('仅手动验证','Manual only')
+};
+const policyHints={
+  latest:tr('有新提交时，取消仍在等待的旧自动任务。','New commits replace older waiting automatic jobs.'),
+  hybrid:tr('等待中的旧自动任务仅构建，最新提交使用分支模式。','Older waiting automatic jobs use quick builds. The latest uses the branch mode.'),
+  manual:tr('继续同步分支，取消等待中的自动任务。后续验证需手动加入队列。','Sync stays on. Waiting automatic jobs are cancelled. Add new runs manually.')
+};
+const fastChoices={yes:tr('复检前停止','Stop before replay'),no:tr('继续复检','Continue replay')};
+const optionList=choices=>Object.entries(choices).map(([k,v])=>'<option value="'+k+'">'+esc(v)+'</option>').join('');
+$('verifyMode').innerHTML=optionList(modes);
+$('queuePolicy').innerHTML=optionList(policies);
+$('failFast').innerHTML=optionList(fastChoices);
+function scopeText(o) {
+  if(!o?.mode && !o?.targets) return '';
+  return [modes[o.mode],o.targets].filter(Boolean).join(' · ');
+}
+function showPolicy() {
+  const mode=$('verifyMode').value, policy=$('queuePolicy').value;
+  $('modeHint').textContent=modeHints[mode];
+  $('queueHint').textContent=policyHints[policy]||'';
+  $('queueHint').hidden=!policyHints[policy];
+  $('strictField').hidden=!['inherit','daily'].includes(mode);
+  $('replayField').hidden=$('checkerHint').hidden=mode!=='inherit';
+  const fields=$('settings').elements;
+  $('fastField').hidden=!canStop(mode,{strict:fields.strict.value,leanchecker:fields.leanchecker.value});
+}
+function canStop(mode,p) {
+  return ['full','paper'].includes(mode) || (mode==='inherit' && p.strict!=='no' && p.leanchecker!=='no');
+}
+for(const field of ['verify_mode','queue_policy','strict','leanchecker']) $('settings').elements[field].onchange=showPolicy;
+let startProject;
+function previewRun() {
+  const mode=$('runMode').value || startProject.verify_mode || 'inherit';
+  $('runHint').textContent=modeHints[mode];
+  $('runFastField').hidden=!canStop(mode,startProject);
+}
+$('runMode').onchange=previewRun;
+$('run').onclick=()=>{
+  startProject=current();
+  $('runForm').reset();
+  const p=startProject, branch=tr('跟随分支','Branch default');
+  $('startSha').textContent=short(p.source.sha);
+  $('startBranch').textContent=p.repo+' · '+p.branch;
+  $('runMode').innerHTML=optionList({'':branch+' · '+modes[p.verify_mode||'inherit'],quick:modes.quick,daily:modes.daily,full:modes.full,paper:modes.paper});
+  $('runTargets').placeholder=p.targets?branch+' · '+p.targets:tr('留空沿用分支目标','Leave blank for branch targets');
+  $('runFailFast').innerHTML=optionList({'':branch+' · '+fastChoices[p.fail_fast||'yes'],...fastChoices});
+  $('startError').textContent='';
+  previewRun();
+  $('runDialog').showModal();
+};
+$('cancelRunDialog').onclick=()=>$('runDialog').close();
+$('runForm').onsubmit=async e=>{
+  e.preventDefault();
+  const data={id:startProject.id,sha:startProject.source.sha};
+  if($('runMode').value) data.mode=$('runMode').value;
+  if($('runTargets').value.trim()) data.targets=$('runTargets').value.trim();
+  if(!$('runFastField').hidden && $('runFailFast').value) data.fail_fast=$('runFailFast').value==='yes';
+  $('submitRun').disabled=true;
+  try {
+    if(data.sha!==current()?.source.sha || data.id!==selected) throw Error(tr('分支已更新，请重新打开验证窗口。','The branch changed. Reopen the run dialog.'));
+    if(/github_pat_|ghp_/i.test(data.targets||'')) throw Error(tr('构建目标不能包含令牌。','Remove tokens from build targets.'));
+    await post('run',data);
+    $('runDialog').close();
+    refresh();
+    toast(tr('已加入验证队列','Added to the verification queue'));
+  } catch(err) { $('startError').textContent=err.message; }
+  finally { $('submitRun').disabled=false; }
+};
+
+let queueProject, queueTimer, queueVersion=0, queueRows=[], queueBusy=false, queueHTML='';
+const queueActions={top:tr('置顶','Move to top'),up:tr('上移','Move up'),down:tr('下移','Move down'),cancel:tr('取消任务','Cancel job')};
+function renderQueue(jobs) {
+  queueRows=jobs;
+  const waiting=jobs.filter(job=>job.state!=='RUNNING');
+  $('queueCount').textContent=waiting.length+tr(' 个等待中',' waiting');
+  $('clearQueue').disabled=!waiting.length;
+  const html=jobs.map(j=>{
+    const active=j.state==='RUNNING';
+    const label=j.cancel_requested?tr('正在取消','Cancelling'):active?names.RUNNING:j.state==='REQUESTED'?tr('待同步','Awaiting sync'):names.PENDING;
+    const action=(key,disabled=false)=>{
+      const text=queueActions[key]+' · '+short(j.sha);
+      return '<button class="plain'+(key==='cancel'?' danger':'')+'" data-action="'+key+'" title="'+esc(text)+'" aria-label="'+esc(text)+'"'+(disabled?' disabled':'')+'>'+icon(key==='cancel'?'close':key)+'</button>';
+    };
+    const controls=active?'':action('top',j===waiting[0])+action('up',j===waiting[0])+action('down',j===waiting.at(-1));
+    const options={mode:queueProject.verify_mode||'inherit',targets:queueProject.targets,...j.options};
+    return '<article data-seq="'+j.seq+'"><div class="jobInfo"><div><span class="badge '+(active?'RUNNING':'PENDING')+'">'+label+'</span><code>'+esc(short(j.sha))+'</code>'+
+      '<small>'+esc(j.request?tr('手动','Manual'):tr('自动','Auto'))+'</small></div>'+
+      (j.subject?'<strong title="'+esc(j.subject)+'">'+esc(j.subject)+'</strong>':'')+
+      '<small>'+esc(scopeText(options))+'</small></div><div class="jobActions">'+controls+action('cancel',j.cancel_requested)+'</div></article>';
+  }).join('')||'<p class="emptyQueue">'+tr('暂无验证任务','No active or waiting jobs')+'</p>';
+  if(queueHTML!==html) {
+    queueHTML=html;
+    $('queueJobs').innerHTML=html;
+  }
+}
+async function loadQueue() {
+  clearTimeout(queueTimer);
+  const version=++queueVersion;
+  try {
+    const response=await fetch('/api/queue?id='+encodeURIComponent(queueProject.id),{signal:AbortSignal.timeout(10000)});
+    if(response.status===401) return lock(tr('登录已过期，请重新登录','Session expired. Sign in again.'));
+    const data=await response.json();
+    if(version!==queueVersion || !$('queueDialog').open) return;
+    if(!response.ok) throw Error(localizeError(data.error));
+    renderQueue(data.jobs);
+    if($('queueError').dataset.offline) $('queueError').textContent='';
+  } catch(err) {
+    if(version===queueVersion) {
+      $('queueError').dataset.offline='true';
+      $('queueError').textContent=err.message;
+    }
+  } finally {
+    if(version===queueVersion && $('queueDialog').open) queueTimer=setTimeout(loadQueue,2000);
+  }
+}
+$('openQueue').onclick=()=>{
+  queueProject=current();
+  queueHTML='';
+  $('queueBranch').textContent=[queueProject.repo,queueProject.branch,policies[queueProject.queue_policy||'all']].join(' · ');
+  $('queueError').textContent=$('queueJobs').textContent='';
+  $('queueCount').textContent=tr('读取队列…','Loading queue…');
+  $('clearQueue').disabled=true;
+  $('queueDialog').showModal();
+  loadQueue();
+};
+$('closeQueue').onclick=()=>$('queueDialog').close();
+$('queueDialog').onclose=()=>{ clearTimeout(queueTimer); queueVersion++; };
+async function changeQueue(action,job) {
+  if(queueBusy) return;
+  const data={id:queueProject.id,action};
+  if(job) {
+    data.seq=job.seq;
+    if(job.state==='RUNNING') data.run_id=job.run_id;
+  }
+  if(action==='clear' && !confirm(tr('取消此分支的所有等待任务？正在验证的任务会继续。','Cancel all waiting jobs on this branch? Running jobs will continue.'))) return;
+  if(action==='cancel' && !confirm((data.run_id?tr('停止正在运行的验证？','Stop the running verification?'):tr('取消这个等待任务？','Cancel this waiting job?'))+' '+short(job.sha))) return;
+  queueBusy=true;
+  clearTimeout(queueTimer);
+  const version=++queueVersion;
+  $('queueJobs').inert=true;
+  $('clearQueue').disabled=true;
+  $('queueError').textContent='';
+  delete $('queueError').dataset.offline;
+  try {
+    await post('queue',data);
+    refresh();
+  } catch(err) {
+    if(version===queueVersion) $('queueError').textContent=err.message;
+  } finally {
+    queueBusy=false;
+    $('queueJobs').inert=false;
+    if(version===queueVersion && $('queueDialog').open) loadQueue();
+  }
+}
+$('queueJobs').onclick=e=>{
+  const button=e.target.closest('[data-action]');
+  if(!button) return;
+  const job=queueRows.find(j=>j.seq===Number(button.closest('[data-seq]').dataset.seq));
+  if(job) changeQueue(button.dataset.action,job);
+};
+$('clearQueue').onclick=()=>changeQueue('clear');
+
 $('errors').onclick=()=>{toggle($('errors'),!pressed($('errors')));renderLogs();};
 $('follow').onclick=()=>{toggle($('follow'),!pressed($('follow')));renderLogs();};
 $('copy').onclick=async()=>{
@@ -743,11 +942,12 @@ async function getJSON(path) {
 }
 function runRow(r) {
   const subject=r.subject||tr('无提交说明','No commit message');
+  const scope=scopeText(r.options);
   const summary=localizeError(r.summary);
   const cause=r.state==='FAIL' && summary ? '<small class="cause" title="'+esc(summary)+'">'+esc(summary)+'</small>':'';
   return '<button class="runGrid historyRow" data-run="'+esc(r.id)+'">'+badge(r)+
     '<span class="runRepo"><b>'+esc(r.repo)+'</b><small>'+icon('branch')+esc(r.branch)+'</small></span>'+
-    '<span class="runCommit"><span title="'+esc(subject)+'">'+esc(subject)+'</span><code>'+esc(short(r.sha))+'</code>'+cause+'</span>'+
+    '<span class="runCommit"><span title="'+esc(subject)+'">'+esc(subject)+'</span><code>'+esc(short(r.sha))+'</code>'+(scope?'<small title="'+esc(scope)+'">'+esc(scope)+'</small>':'')+cause+'</span>'+
     '<time>'+localTime(r.started)+'</time>'+
     '<span class="runTime">'+duration(r.duration_ms)+'</span><span class="runAttempt">'+tr('第 '+esc(r.attempt)+' 次','#'+esc(r.attempt))+'</span>'+icon('next')+'</button>';
 }
@@ -922,12 +1122,16 @@ function checksReport(checks) {
 }
 function renderAudit(audit) {
   const panel=$('auditSection');
+  if(detailRun?.options?.mode==='quick') {
+    panel.innerHTML='<p class="message">'+tr('快速验证仅构建，未执行证明审计。','Quick builds skip proof auditing.')+'</p>'+runLimits(detailRun.limits);
+    return;
+  }
   if(!audit) {
     panel.innerHTML=detailRun?.state==='RUNNING'?'<p class="message">'+tr('验证仍在进行，结束后可查看审计报告。','Verification is still running. The audit report will appear when it finishes.')+'</p>':'<p class="message">'+tr('本次验证没有审计数据，请查看验证日志。','No audit data for this run. See the log for details.')+'</p>';
     if($('runAuditProgress').hidden) panel.insertAdjacentHTML('beforeend',runLimits(detailRun?.limits));
     return;
   }
-  const kernel={passed:tr('已通过','Passed'),failed:tr('失败','Failed'),disabled:tr('已关闭','Disabled'),unavailable:tr('工具不可用','Unavailable')};
+  const kernel={cancelled:names.CANCELLED,passed:tr('已通过','Passed'),failed:tr('失败','Failed'),disabled:tr('已关闭','Disabled'),unavailable:tr('工具不可用','Unavailable')};
   const list=audit.theorems||[];
   const mode=checkerModes[audit.leanchecker_mode];
   const stats=[
@@ -938,6 +1142,7 @@ function renderAudit(audit) {
   panel.innerHTML='<div class="auditStats">'+stats.map(([label,n])=>'<div>'+esc(label)+'<b>'+esc(n)+'</b></div>').join('')+'</div>'+
     (audit.toolchain==='v4.36.0' && [139,-11].includes(audit.leanchecker_exit_code??audit.replay?.exit_code)?replayAdvisory():'')+
     replayPanel(audit.replay)+runLimits(audit.limits||detailRun?.limits)+
+    (audit.stopped_early?'<p class="message">'+tr('发现未完成的证明或定义，已提前停止。','Stopped early after finding unfinished proofs or definitions.')+'</p>':'')+
     checksReport(audit.checks)+
     (audit.errors||[]).map(err=>'<p class="danger message">'+esc(localizeError(err))+'</p>').join('')+
     ((audit.unfinished_definitions||[]).length?'<p class="danger message">'+tr('未完成定义','Unfinished definitions')+' · '+esc(audit.unfinished_definitions.join(' · '))+'</p>':'')+
@@ -982,11 +1187,12 @@ function renderAudit(audit) {
 function renderRun(run) {
   const checks=checkProgress(run.stage);
   const stage=checks?tr('自定义验证 ','Custom checks ')+checks:stages.find(([id])=>id===run.stage)?.[1]||run.stage||'—';
+  const scope=scopeText(run.options||run.audit?.options);
   $('runTitle').innerHTML=esc(run.repo)+' '+badge(run);
   $('runMeta').innerHTML='<div class="subject">'+esc(run.subject||tr('无提交说明','No commit message'))+'</div>'+
     '<div class="shaLine"><span>'+icon('branch')+esc(run.branch)+'</span><code>'+esc(run.sha)+'</code></div>'+
     '<div class="timeLine"><span>'+tr('开始','Started')+' '+localTime(run.started)+'</span><span>'+tr('结束','Finished')+' '+localTime(run.finished)+'</span>'+
-    '<span>'+tr('耗时','Duration')+' '+duration(run.duration_ms)+'</span><span>'+esc(attemptLabel(run.attempt))+'</span><span>'+esc(stage)+'</span></div>';
+    '<span>'+tr('耗时','Duration')+' '+duration(run.duration_ms)+'</span><span>'+esc(attemptLabel(run.attempt))+'</span><span>'+esc(stage)+'</span>'+(scope?'<span class="modeScope">'+esc(scope)+'</span>':'')+'</div>';
   $('exportReport').disabled=false;
   $('runBody').hidden=false;
   historicalLog();
@@ -1016,7 +1222,7 @@ function downloadReport(data,extension,type) {
   link.href=url; link.download=detailRun.repo.replace('/','-')+'-'+short(detailRun.sha)+'-'+detailRun.id+'.'+extension;
   link.click(); setTimeout(()=>URL.revokeObjectURL(url),2000);
 }
-$('historyList').onclick=e=>{
+$('meta').onclick=$('historyList').onclick=e=>{
   const button=e.target.closest('[data-run]');
   if(!button) return;
   $('runTitle').textContent=tr('读取验证记录…','Loading run…');

@@ -33,10 +33,15 @@ CREATE INDEX IF NOT EXISTS by_branch ON runs(repo,branch,started);
 CREATE INDEX IF NOT EXISTS by_commit ON runs(sha);
 CREATE TABLE IF NOT EXISTS run_limits (run_id TEXT PRIMARY KEY, settings TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_dependencies (run_id TEXT PRIMARY KEY, snapshot TEXT NOT NULL);
-PRAGMA user_version=3;
 """
 FIELDS = ("id,repo,branch,sha,subject,request,attempt,state,started,finished,"
-          "duration_ms,stage,summary")
+          "duration_ms,stage,summary,options")
+# Manual requests normally precede automatic commits. Explicit moves transfer
+# ordering keys rather than changing seq (which is also a sync ticket ID).
+# Shift positive SQLite rowids into the nonpositive range for manual tickets.
+ORDER = f"COALESCE(position,CASE WHEN request IS NULL THEN seq ELSE seq-{2**63 - 1} END)"
+DEFAULT_OPTIONS = {"mode": "inherit", "targets": "", "fail_fast": True}
+
 DIAGNOSTIC = re.compile(
     r"^(?:(error|warning|info):\s*)?(?:\./)*(.+?\.lean):(\d+):(\d+):\s*"
     r"(?:(error|warning|info):\s*)?(.*)$", re.I)
@@ -56,6 +61,7 @@ def diagnostics(text):
 
 def timed(row):
     result = dict(row)
+    result["options"] = json.loads(result["options"]) if result["options"] else None
     if result["finished"] is None:
         result["duration_ms"] = max(0, int((time.time() - result["started"]) * 1000))
     return result
@@ -71,8 +77,21 @@ class Journal:
         conn = sqlite3.connect(self.path, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 3:
-                conn.executescript(SCHEMA)
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 4:
+                # Web, sync and verify may start simultaneously. Serialize DDL and
+                # inspect columns inside the lock, including restored v1 journals.
+                conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+                for table, additions in (
+                    ("jobs", {"options": "TEXT", "position": "INTEGER",
+                              "cancel_requested": "INTEGER NOT NULL DEFAULT 0"}),
+                    ("runs", {"options": "TEXT"}),
+                ):
+                    columns = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+                    for name, spec in additions.items():
+                        if name not in columns:
+                            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {spec}")
+                conn.execute("PRAGMA user_version=4")
+                conn.commit()
             if write:
                 conn.execute("BEGIN IMMEDIATE")
             yield conn
@@ -84,11 +103,11 @@ class Journal:
         with self.db() as db:
             return db.execute("SELECT sha,generation FROM tips WHERE project=?", (project,)).fetchone()
 
-    def enqueue(self, project, sha):
+    def enqueue(self, project, sha, options=None):
         ticket = secrets.token_hex(16)
         with self.db(True) as db:
-            db.execute("INSERT INTO jobs(project,sha,state,request) VALUES(?,?,'REQUESTED',?)",
-                       (project, sha, ticket))
+            db.execute("INSERT INTO jobs(project,sha,state,request,options) VALUES(?,?,'REQUESTED',?,?)",
+                       (project, sha, ticket, json.dumps(options or {})))
         return {"request": ticket, "sha": sha}
 
     def ticket(self, ticket, *, resolve_run=False):
@@ -112,7 +131,7 @@ class Journal:
 
     def requested(self, project):
         with self.db() as db:
-            return db.execute("SELECT seq,sha FROM jobs WHERE project=? AND state='REQUESTED' ORDER BY seq",
+            return db.execute("SELECT seq,sha,options FROM jobs WHERE project=? AND state='REQUESTED' ORDER BY seq",
                               (project,)).fetchall()
 
     def reject(self, ids, error):
@@ -127,14 +146,89 @@ class Journal:
                           WHERE project=? AND request IS NOT NULL AND state IN ('REQUESTED','QUEUED')""",
                        (project,))
 
-    def publish(self, project, sha, generation, commits, requests):
+    def publish(self, project, sha, generation, commits, requests, policy="all"):
         """Advance the observed ref and publish all jobs together, after Git pins them."""
+        if policy not in ("all", "latest", "hybrid", "manual"):
+            raise ValueError("Unknown queue policy")
         with self.db(True) as db:
             db.execute("INSERT OR REPLACE INTO tips VALUES(?,?,?)", (project, sha, generation))
-            db.executemany("UPDATE jobs SET subject=?,state='QUEUED' WHERE seq=? AND state='REQUESTED'",
-                           requests)
+            db.executemany("""UPDATE jobs SET subject=?,state='QUEUED'
+                              WHERE seq=? AND project=? AND state='REQUESTED'""",
+                           [(subject, seq, project) for subject, seq in requests])
+            if policy == "manual":
+                db.execute("""UPDATE jobs SET state='CANCELLED',error='Manual queue policy'
+                              WHERE project=? AND state='QUEUED' AND request IS NULL""", (project,))
+                return
+            if policy == "latest":
+                db.execute("""UPDATE jobs SET state='CANCELLED',error='Superseded by new tip'
+                              WHERE project=? AND state='QUEUED' AND request IS NULL AND sha<>?""",
+                           (project, sha))
+                # Repeated syncs (including a changed configuration generation)
+                # must not enqueue the same pending branch tip twice.
+                existing = db.execute("""SELECT 1 FROM jobs WHERE project=? AND state='QUEUED'
+                                         AND request IS NULL AND sha=? LIMIT 1""", (project, sha)).fetchone()
+                commits = [] if existing else [(c, title) for c, title in commits if c == sha][:1]
             db.executemany("INSERT INTO jobs(project,sha,subject,state) VALUES(?,?,?,'QUEUED')",
                            [(project, commit, subject) for commit, subject in commits])
+            # Only automatic jobs carry policy overrides. Re-evaluate them even
+            # when the branch policy changed without a new commit.
+            db.execute("""UPDATE jobs SET options=CASE WHEN sha=? THEN NULL ELSE ? END
+                          WHERE project=? AND state='QUEUED' AND request IS NULL""",
+                       (sha, json.dumps({"mode": "quick"}) if policy == "hybrid" else None, project))
+
+    def queue(self, project):
+        with self.db() as db:
+            rows = db.execute(f"""SELECT seq,sha,subject,state,request,run_id,cancel_requested,
+                              CASE WHEN state='RUNNING' THEN (SELECT options FROM runs WHERE id=jobs.run_id)
+                                   ELSE options END AS options
+                              FROM jobs WHERE project=? AND state IN ('REQUESTED','QUEUED','RUNNING')
+                              ORDER BY (state='RUNNING') DESC,{ORDER}""", (project,))
+            return [dict(row) | {"options": json.loads(row["options"] or "{}"),
+                                 "cancel_requested": bool(row["cancel_requested"])} for row in rows]
+
+    def control(self, project, action, seq=None, run_id=None):
+        """Mutations are scoped to one project and guarded against stale browser data."""
+        if seq is not None and (type(seq) is not int or not 0 < seq < 2**63):
+            raise ValueError("Invalid queue item")
+        with self.db(True) as db:
+            if action == "clear" and seq is None and run_id is None:
+                count = db.execute("""UPDATE jobs SET state='CANCELLED',error='Cancelled by user'
+                                      WHERE project=? AND state IN ('REQUESTED','QUEUED')""",
+                                   (project,)).rowcount
+                return {"ok": True, "affected": count}
+            if action == "cancel" and run_id is not None:
+                if not isinstance(run_id, str) or not run_id:
+                    raise ValueError("Invalid run ID")
+                count = db.execute("""UPDATE jobs SET cancel_requested=1
+                                      WHERE project=? AND state='RUNNING' AND run_id=?
+                                      AND (? IS NULL OR seq=?)""", (project, run_id, seq, seq)).rowcount
+            elif action == "cancel":
+                count = db.execute("""UPDATE jobs SET state='CANCELLED',error='Cancelled by user'
+                                      WHERE project=? AND seq=? AND state IN ('REQUESTED','QUEUED')""",
+                                   (project, seq)).rowcount
+            elif action in ("top", "up", "down") and run_id is None:
+                rows = db.execute(f"""SELECT seq,{ORDER} AS rank FROM jobs
+                                      WHERE project=? AND state IN ('REQUESTED','QUEUED')
+                                      ORDER BY rank""", (project,)).fetchall()
+                ids = [r["seq"] for r in rows]
+                if seq not in ids:
+                    raise ValueError("Queue item is no longer waiting")
+                src = ids.index(seq)
+                dst = {"top": 0, "up": max(0, src - 1), "down": min(len(ids) - 1, src + 1)}[action]
+                ids.insert(dst, ids.pop(src))
+                db.executemany("UPDATE jobs SET position=? WHERE seq=?",
+                               [(r["rank"], key) for r, key in zip(rows, ids) if key != r["seq"]])
+                return {"ok": True, "affected": int(src != dst)}
+            else:
+                raise ValueError("Invalid queue action")
+            if not count:
+                raise ValueError("Queue item changed or already finished")
+            return {"ok": True, "affected": count}
+
+    def cancelled(self, run_id):
+        with self.db() as db:
+            return bool(db.execute("SELECT 1 FROM jobs WHERE run_id=? AND cancel_requested=1",
+                                   (run_id,)).fetchone())
 
     def pending(self, project):
         with self.db() as db:
@@ -145,6 +239,8 @@ class Journal:
         """There is one verifier. A surviving RUNNING row belongs to a stopped process."""
         now = int(time.time())
         with self.db(True) as db:
+            cancelled = {row[0] for row in db.execute(
+                "SELECT run_id FROM jobs WHERE state='RUNNING' AND cancel_requested=1")}
             if reports:
                 for row in db.execute("SELECT id,project FROM runs WHERE state='RUNNING'"):
                     # Recover the last available lines if they still belong to this run.
@@ -155,7 +251,8 @@ class Journal:
                         status = json.loads(base.with_suffix(".json").read_text())
                         if status.get("run_id") != row["id"]:
                             continue
-                        status.update(state="INTERRUPTED", timestamp=now)
+                        status.update(state="CANCELLED" if row["id"] in cancelled else "INTERRUPTED",
+                                      timestamp=now)
                         tmp = base.with_suffix(".tmp")
                         tmp.write_text(json.dumps(status))
                         tmp.replace(base.with_suffix(".json"))
@@ -164,17 +261,24 @@ class Journal:
                         continue
                     db.execute("UPDATE runs SET log=?,diagnostics=? WHERE id=?",
                                (zlib.compress(text.encode()), json.dumps(diagnostics(text)), row["id"]))
+            db.executemany("""UPDATE runs SET state='CANCELLED',finished=?,duration_ms=max(0,?-started)*1000,
+                               summary='Cancelled by user' WHERE id=? AND state='RUNNING'""",
+                            [(now, now, rid) for rid in cancelled])
             db.execute("""UPDATE runs SET state='INTERRUPTED',finished=?,duration_ms=max(0,?-started)*1000,
                           summary='Verifier restarted before completion' WHERE state='RUNNING'""",
                        (now, now))
-            db.execute("""UPDATE jobs SET state=CASE WHEN request IS NULL THEN 'QUEUED'
+            db.execute("""UPDATE jobs SET state=CASE WHEN cancel_requested=1 THEN 'CANCELLED'
+                          WHEN request IS NULL THEN 'QUEUED'
                           ELSE 'INTERRUPTED' END WHERE state='RUNNING'""")
 
     def claim(self, worker, tip):
         with self.db(True) as db:
-            job = db.execute("""SELECT * FROM jobs WHERE project=? AND state='QUEUED'
-                                ORDER BY (request IS NOT NULL) DESC,seq LIMIT 1""",
-                             (worker.ident,)).fetchone()
+            manual = getattr(worker, "queue_policy", "all") == "manual"
+            job = db.execute(f"""SELECT * FROM jobs WHERE project=? AND state='QUEUED'
+                                 AND (NOT ? OR request IS NOT NULL)
+                                 ORDER BY {ORDER} LIMIT 1""", (worker.ident, manual)).fetchone()
+            if not job and manual:
+                return None
             if not job:
                 # Only retry the newest failed automatic check while it is still the branch tip.
                 job = db.execute("""SELECT * FROM jobs WHERE project=? AND sha=?
@@ -182,13 +286,16 @@ class Journal:
                 if (not job or job["request"] or job["state"] != "FAIL" or job["attempt"] >= 3
                         or job["due"] < 0 or job["due"] > time.time()):
                     return None
+            options = json.loads(job["options"] or "{}")
+            worker.job_options = (worker.resolve_options(options) if hasattr(worker, "resolve_options")
+                                  else DEFAULT_OPTIONS | options)
             run_id = secrets.token_hex(16)
             db.execute("""UPDATE jobs SET state='RUNNING',attempt=attempt+1,run_id=? WHERE seq=?""",
                        (run_id, job["seq"]))
             db.execute("""INSERT INTO runs(id,project,repo,branch,sha,subject,request,attempt,
-                          state,started,stage) VALUES(?,?,?,?,?,?,?,?,'RUNNING',?,'checkout')""",
+                          state,started,stage,options) VALUES(?,?,?,?,?,?,?,?,'RUNNING',?,'checkout',?)""",
                        (run_id, worker.ident, worker.repo, worker.branch, job["sha"], job["subject"],
-                        job["request"], job["attempt"] + 1, int(time.time())))
+                        job["request"], job["attempt"] + 1, int(time.time()), json.dumps(worker.job_options)))
             db.execute("INSERT INTO run_limits VALUES(?,?)", (run_id, json.dumps(worker.limits)))
             return run_id, job["sha"], job["attempt"] + 1
 
@@ -212,6 +319,11 @@ class Journal:
         if state == "FAIL" and first:
             summary = "{file}:{line}:{column} {message}".format(**first)
         with self.db(True) as db:
+            # A cancellation accepted while the worker was finalizing wins.
+            if state != "CANCELLED" and db.execute(
+                    "SELECT 1 FROM jobs WHERE run_id=? AND cancel_requested=1", (run_id,)).fetchone():
+                state, summary = "CANCELLED", "Cancelled by user"
+                log = zlib.compress((text + "\nCANCELLED  Cancelled by user\n").encode())
             db.execute("""UPDATE runs SET state=?,finished=?,duration_ms=?,log=?,audit=?,
                           diagnostics=?,summary=? WHERE id=?""",
                        (state, int(time.time()), elapsed, log, report, json.dumps(details),
@@ -219,13 +331,14 @@ class Journal:
             # A checker crash is terminal for this job. A manual retry creates a new job.
             crashed = (audit or {}).get("leanchecker_exit_code") in (139, -11)
             db.execute("UPDATE jobs SET state=?,due=? WHERE run_id=?",
-                       (state, -1 if crashed else time.time() + 300, run_id))
+                       (state, -1 if crashed or state == "CANCELLED" else time.time() + 300, run_id))
+            return state
 
     @staticmethod
     def _history_where(params, *, finished=False):
         values, clauses = [], []
         if finished:
-            clauses.extend(["state IN ('PASS','FAIL','INTERRUPTED')", "finished IS NOT NULL"])
+            clauses.extend(["state IN ('PASS','FAIL','INTERRUPTED','CANCELLED')", "finished IS NOT NULL"])
         for field in ("repo", "branch", "state"):
             if params.get(field):
                 clauses.append(field + "=?")
@@ -244,7 +357,8 @@ class Journal:
                 or any(not isinstance(v, str) or not v or v.strip() != v or len(v) > 160
                        or any(ord(c) < 32 for c in v) for v in filters.values())
                 or ("repo" in filters and not re.fullmatch(r"[\w-]+/[\w.-]+", filters["repo"], re.ASCII))
-                or ("state" in filters and filters["state"] not in ("PASS", "FAIL", "INTERRUPTED", "RUNNING"))):
+                or ("state" in filters and filters["state"] not in
+                    ("PASS", "FAIL", "INTERRUPTED", "RUNNING", "CANCELLED"))):
             raise ValueError("Invalid history filters")
         where, values = self._history_where(filters, finished=True)
         digest = hmac.new(key, json.dumps(filters, sort_keys=True).encode(), "sha256")
@@ -277,6 +391,16 @@ class Journal:
                               " ORDER BY rowid DESC LIMIT ? OFFSET ?", values + [limit, offset])
             branches = db.execute("SELECT DISTINCT repo,branch FROM runs ORDER BY repo,branch")
             return dict(runs=[timed(row) for row in rows], total=total, branches=list(map(dict, branches)))
+
+    def latest_full(self, project, sha):
+        """A targeted or quick check cannot replace a full-project result."""
+        with self.db() as db:
+            for row in db.execute("SELECT " + FIELDS + " FROM runs WHERE project=? AND sha=? "
+                                  "AND finished IS NOT NULL ORDER BY rowid DESC", (project, sha)):
+                options = json.loads(row["options"] or "{}")
+                if options.get("mode") in ("full", "paper") and not options.get("targets"):
+                    return timed(row)
+        return None
 
     def detail(self, run_id):
         with self.db() as db:

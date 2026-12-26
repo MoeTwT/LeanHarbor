@@ -1,0 +1,84 @@
+name: LeanHarbor CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Unit and API tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -s tests -v
+
+  lean:
+    name: Real Lake builds and kernel replay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TEST_LEAN: '1'
+      TEST_AUDIT_TOOLCHAIN: leanprover/lean4:v4.37.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Lean for local fixtures
+        run: |
+          curl -fsSL --retry 3 https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz -o /tmp/elan.tar.gz
+          echo '797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4  /tmp/elan.tar.gz' | sha256sum -c -
+          tar -C /tmp -xzf /tmp/elan.tar.gz elan-init
+          /tmp/elan-init -y --no-modify-path --default-toolchain none
+          "$HOME/.elan/bin/elan" toolchain install "$TEST_AUDIT_TOOLCHAIN"
+          # Synthetic Git fixtures have historical pins. Run the actual binaries
+          # directly, so elan never downloads another version inside a test.
+          dirname "$(ELAN_TOOLCHAIN="$TEST_AUDIT_TOOLCHAIN" "$HOME/.elan/bin/elan" which lean)" >> "$GITHUB_PATH"
+      - run: |
+          lean --version
+          lake --version
+          python3 -m unittest discover -s tests -v
+
+  dashboard:
+    name: Dashboard in Chromium
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: for file in web/*.js ci/*.cjs; do node --check "$file"; done
+      - run: |
+          npm install --no-save --ignore-scripts playwright@1.62.1
+          ./node_modules/.bin/playwright install --with-deps chromium
+          python3 -m ci.browser
+
+  container:
+    name: Compose and image smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          docker compose config --quiet
+          docker compose -f compose.synology.yaml config --quiet
+          docker build -t leanharbor:ci .
+          bash ci/container.sh leanharbor:ci

@@ -10,7 +10,7 @@ LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 
 
 ## 2. 在本地 Codex 电脑上一键注册
 
-**已注册的桌面用户升级 v0.5.4** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
+**已注册的桌面用户升级 v0.6.0** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
 
 **首次连接桌面端** 只需 Python 3.11 以上版本，无需安装 Codex CLI。将可信版本的脚本放在固定目录中，避免使用会被其他人改写的脚本路径。进入该目录后，按系统选择一条命令。
 
@@ -70,6 +70,8 @@ tool_timeout_sec = 90
 
 ### 查看自动验证或跟踪复验
 
+服务端和客户端均升级至 0.6.0 后，调用 `leanharbor_queue(id=项目ID)` 查看队列。单次验证的 `mode` 支持 `inherit`、`quick`、`daily`、`full`、`paper`。CLI 示例为 `python3 leanharbor_client.py verify owner/repo main "$sha" --mode quick --targets Mini`。可加 `--fail-fast` 或 `--no-fail-fast`。在报告中核对 `options`，快速构建或指定目标通过不能代表整个项目已经复检。旧版服务器可能忽略新参数。
+
 - 从 `leanharbor_projects` 取 `result.run_id` 或从 `leanharbor_history` 取 `runs[].id`，用 `leanharbor_report(id=运行ID)` 读取进度和日志。确认报告中的 `sha` 与要查看的提交一致。
 - 查看正在运行的审计时，读项目的 `result.audit_progress` 或报告的 `audit_progress`。定理计数只反映声明检查进度。即使达到 100%，也要等内核复检和其他已配置的检查结束。心跳表明验证器仍在等待，不能单凭心跳判断 Lean 有进展。
 - 跟踪指定提交的复验时，保留 `leanharbor_verify` 返回的 `request` 请求号，用 `leanharbor_request(request=请求号, sha=完整提交号, wait=30)` 继续等待。只想查看现有进度时不要调用 verify，它会新建任务。
@@ -82,7 +84,8 @@ tool_timeout_sec = 90
 | `leanharbor_about` | 无 | 查看 LeanHarbor 服务端版本、客户端版本和更新状态 |
 | `leanharbor_projects` | 无 | 查看受监控的仓库、分支和当前状态 |
 | `leanharbor_versions` | 可选 `repo`、`branch`、项目 `id` | 只读查询 Lean、Mathlib 版本和最近一次升级试跑。指定项目 ID 时附试跑日志和诊断 |
-| `leanharbor_verify` | `repo`、`branch`、`sha`、可选 `wait` | 为已推送的完整提交重新验证，返回请求号 |
+| `leanharbor_queue` | 项目 `id` | 只读查看运行中和等待中的任务。排序与取消在网页操作 |
+| `leanharbor_verify` | `repo`、`branch`、`sha`、可选 `wait`、`mode`、`targets`、`fail_fast` | 为已推送的完整提交重新验证，返回请求号 |
 | `leanharbor_request` | `request`、可选 `sha` 和 `wait` | 按请求号或运行 ID 等待，并核对 SHA |
 | `leanharbor_history` | 可选 `repo`、`branch`、`sha` 前缀、`state`、`limit`、`offset` | 分页查询历史，limit 最大 100 |
 | `leanharbor_report` | `id`、可选 `full` | 用运行 ID 查询日志、文件位置、错误和审计结果 |
@@ -150,6 +153,6 @@ python3 "$client" request REQUEST_ID --sha "$sha" --wait 300
 python3 "$client" report RUN_ID --full > report.json
 ```
 
-`verify` 和 `request` 的 CLI 等待上限为 86400 秒。设置正数 `--wait` 后，退出码 0 表示通过，1 表示失败、服务端错误或中断，2 表示客户端或 API 错误，3 表示等待超时且任务可能仍在进行。默认不等待时，退出码 0 也可能只是已提交或仍在运行，不能据此判定通过。`history` 和 `report` 的退出码只反映查询本身是否成功。
+`verify` 和 `request` 的 CLI 等待上限为 86400 秒。设置正数 `--wait` 后，退出码 0 表示通过，1 表示失败、服务端错误、取消或中断，2 表示客户端或 API 错误，3 表示等待超时且任务可能仍在进行。默认不等待时，退出码 0 也可能只是已提交或仍在运行，不能据此判定通过。`history` 和 `report` 的退出码只反映查询本身是否成功。
 
 在停用 GitHub Actions 前，先在测试分支验证一条错误证明和修正后的提交，核对两个 SHA 的报告，确认构建目标、审计要求和原工作流一致。NAS 上的验证结果不会自动满足 GitHub 分支保护要求的 PR 检查。

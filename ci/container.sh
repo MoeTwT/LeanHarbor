@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# No host mounts, host ports, external secrets or outbound network.
+set -euo pipefail
+engine=${CONTAINER_ENGINE:-docker}
+image=${1:-leanharbor:ci}
+version=$(python3 -c 'from versions import VERSION; print(VERSION)')
+name=leanharbor-test-$$
+cleanup() {
+    "$engine" logs "$name" || true
+    "$engine" rm -f "$name" >/dev/null
+}
+"$engine" run --name "$name" --init --network none --cap-drop=ALL -d \
+    -e JOURNAL_ROOT=/journal -e REPORT_ROOT=/reports -e REPO=Example/Proofs \
+    -e WEB_PASSWORD=local-dashboard-test -e API_TOKEN=local-container-test-token-00000000000000 \
+    --entrypoint python3 "$image" /opt/dashboard.py
+trap cleanup EXIT
+"$engine" exec -i "$name" python3 - "$version" <<'PY'
+import json, os, sys, time, urllib.request
+assert os.getuid() != 0
+def get(path):
+    request = urllib.request.Request("http://127.0.0.1:8787" + path,
+        headers={"Authorization": "Bearer " + os.environ["API_TOKEN"]})
+    return urllib.request.urlopen(request, timeout=3).read()
+for i in range(30):
+    try:
+        state = json.loads(get("/api/state"))
+        break
+    except OSError:
+        if i == 29:
+            raise
+        time.sleep(.3)
+assert state["about"]["version"] == sys.argv[1]
+assert b'queueDialog' in get("/")
+assert b'runMode' in get("/ui.js")
+assert json.loads(get("/api/queue?id=" + state["projects"][0]["id"])) == {"jobs": []}
+print("LeanHarbor", sys.argv[1], "dashboard OK")
+PY

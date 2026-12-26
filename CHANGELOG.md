@@ -1,5 +1,12 @@
 # LeanHarbor milestones
 
+## 0.6.0
+
+- Select a per-branch or one-off verification mode and Lake targets. Quick builds, daily audits, required strict replay and clean paper runs record their actual scope. Strict audits stop before replay on unfinished proofs by default.
+- Inspect and reorder waiting jobs, cancel a specific run or clear waiting jobs. Choose every commit, latest only, hybrid or manual scheduling. Cancelled runs remain visible in history.
+- Read the queue and submit scoped checks from the 0.6.0 MCP client. Queue mutations require a dashboard session.
+- Add GitHub Actions coverage for Python, Lean/Lake, Chromium and the container. Upgrade web, sync and verify together between runs. Back up the journal before its automatic SQLite v4 migration.
+
 ## 0.5.9
 
 - Follow the system appearance by default or choose a persistent light or dark theme from the header. Switching themes does not reload the page or interrupt verification.

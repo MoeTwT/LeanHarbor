@@ -28,7 +28,7 @@
 </div></header>
 <section id="login" hidden>
  <img src="/harbor.svg" alt="" width="640" height="330">
- <form id="signin"><h1>登录 LeanHarbor <small>v0.5.9</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
+ <form id="signin"><h1>登录 LeanHarbor <small>v0.6.0</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
  <label>管理密码<input name="password" required type="password" placeholder="输入管理密码" autocomplete="current-password"></label>
  <div class="error" role="alert" id="loginError"></div>
  <button class="primary" data-icon="arrow">进入工作台</button></form>
@@ -46,7 +46,7 @@
   </aside>
   <section class="card" id="detail">
    <div class="detailHead"><div id="info"></div>
-    <div class="actions"><button id="branchHistory" class="plain" data-icon="history">查看历史</button><button id="run" class="outline" data-icon="play">立即验证</button>
+    <div class="actions"><button id="branchHistory" class="plain" data-icon="history">查看历史</button><button id="openQueue" class="plain" data-icon="queue" aria-haspopup="dialog">队列</button><button id="run" aria-haspopup="dialog" class="outline" data-icon="play">立即验证</button>
      <button class="plain" id="edit" title="编辑仓库" aria-label="编辑仓库" data-icon="settings"></button></div>
    </div>
    <div id="meta"></div>
@@ -129,7 +129,7 @@
     <label>验证结果<select id="statusFilter">
      <option value="">全部结果</option><option value="PASS">已通过</option>
      <option value="FAIL">验证失败</option><option value="RUNNING">验证中</option>
-     <option value="INTERRUPTED">已中断</option>
+     <option value="INTERRUPTED">已中断</option><option value="CANCELLED">已取消</option>
     </select></label>
     <label>提交 SHA<input id="shaFilter" type="search" placeholder="输入提交号前缀" maxlength="40" spellcheck="false" autocomplete="off"></label>
     <button id="resetFilters" class="plain">重置筛选</button>
@@ -197,6 +197,23 @@
   <section id="auditSection" hidden></section>
  </div>
 </dialog>
+<dialog id="runDialog" aria-labelledby="startTitle"><form id="runForm">
+ <div class="dialogHead"><h2 id="startTitle">立即验证</h2><code id="startSha"></code></div>
+ <p id="startBranch"></p>
+ <label>验证模式<select id="runMode" aria-describedby="runHint"></select></label>
+ <p class="modeHint" id="runHint"></p>
+ <label>Lake 构建目标<input id="runTargets" maxlength="512" spellcheck="false" autocomplete="off" placeholder="留空沿用分支目标"></label>
+ <label id="runFastField">发现未完成证明或定义时<select id="runFailFast"></select></label>
+ <div class="error" role="alert" id="startError"></div>
+ <div class="dialogFoot"><button type="button" id="cancelRunDialog" class="outline">取消</button><button class="primary" id="submitRun" data-icon="play">加入队列</button></div>
+</form></dialog>
+<dialog id="queueDialog" aria-labelledby="queueTitle">
+ <div class="dialogHead"><h2 id="queueTitle">验证队列</h2><button class="plain" id="closeQueue" data-icon="close" aria-label="关闭队列" autofocus></button></div>
+ <p id="queueBranch"></p>
+ <div id="queueJobs"></div>
+ <p id="queueError" class="error" role="alert"></p>
+ <div class="dialogFoot"><small id="queueCount" role="status"></small><button id="clearQueue" class="outline danger" disabled>清空等待队列</button></div>
+</dialog>
 <dialog id="timeDialog" aria-labelledby="timeTitle"><form id="timeForm">
  <div class="dialogHead"><h2 id="timeTitle">调整本次时限</h2><code id="timeSha"></code></div>
  <p>仅影响本次验证，从各阶段原起点计时。</p>
@@ -218,14 +235,21 @@
   <label id="tokenField">GitHub 令牌<input id="githubToken" type="password" placeholder="仅用于拉取私有仓库" autocomplete="new-password" spellcheck="false" autocapitalize="none" maxlength="261"></label>
   <label id="removeToken" hidden><input type="checkbox" id="clearToken">保存时删除此分支的令牌</label>
  </details>
+ <div class="row policyRow">
+  <label>验证模式<select name="verify_mode" id="verifyMode" aria-describedby="modeHint"></select></label>
+  <label>队列策略<select name="queue_policy" id="queuePolicy" aria-describedby="queueHint"></select></label>
+ </div>
+ <p class="modeHint" id="modeHint"></p>
+ <p class="modeHint" id="queueHint" hidden></p>
  <label>Lake 构建目标<input name="targets" placeholder="留空使用默认目标，多个目标用空格分隔" maxlength="512"></label>
- <div class="row"><label>严格模式<select name="strict"><option value="yes">警告视为失败</option><option value="no">允许警告</option></select></label>
+ <div class="row"><label id="strictField">严格模式<select name="strict"><option value="yes">警告视为失败</option><option value="no">允许警告</option></select></label>
  <label>Mathlib 缓存<select name="mathlib_cache"><option value="auto">自动检测</option><option value="yes">启用</option><option value="no">关闭</option></select></label></div>
- <label>内核复检（LEANCHECKER）<select name="leanchecker" aria-describedby="checkerHint">
+ <label id="replayField">内核复检（LEANCHECKER）<select name="leanchecker" aria-describedby="checkerHint">
   <option value="inherit">继承容器设置</option><option value="auto">自动 · 有工具时复检</option>
   <option value="yes">强制开启 · 缺少工具时失败</option><option value="no">关闭额外复检</option>
  </select></label>
  <p id="checkerHint">仅影响此分支下次验证。关闭后仍会执行 Lean 编译和声明审计。</p>
+ <label id="fastField">发现未完成证明或定义时<select name="fail_fast" id="failFast"></select></label>
  <label>Lean 与 Mathlib 版本策略<select name="version_policy" aria-describedby="versionHint">
   <option value="pinned">仅验证仓库锁定版本</option>
   <option value="stable">自动试跑最新稳定版</option>

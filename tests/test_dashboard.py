@@ -82,7 +82,7 @@ class TestDashboard(unittest.TestCase):
         self.request("check-updates", {}, code=401)
         self.login()
         with patch.object(dashboard, "MIRROR_ROOT", self.path.parent):
-            self.assertEqual(self.request("state")["about"]["version"], "0.5.9")
+            self.assertEqual(self.request("state")["about"]["version"], "0.6.0")
             self.request("check-updates", {}, code=403, csrf=False)
             self.request("check-updates", {}, code=202)
             self.assertTrue(self.request("state")["about"]["checking"])
@@ -226,6 +226,64 @@ class TestDashboard(unittest.TestCase):
         with journal.db(True) as db:
             db.execute("UPDATE jobs SET due=0 WHERE state='FAIL'")
         self.assertEqual(journal.claim(worker, sha)[2], 2)
+
+    def test_queue_scoping_cancellation_and_legacy_editor(self):
+        self.request("queue?id=test", code=401)
+        self.request("queue", {}, code=401)
+        self.login()
+        self.request("queue", {}, code=403, csrf=False)
+        config = dict(repo="Test/One", verify_mode="full", fail_fast="no", queue_policy="hybrid")
+        first = self.request("add", config)
+        other = self.request("add", {"repo": "Test/Two"})
+        self.request("edit", first | {"repo": "Test/One"})
+        self.assertEqual({k: dashboard.projects(self.path)[0][k] for k in config}, config)
+        worker = dashboard.from_project(dashboard.projects(self.path)[0])
+        sha = "b"*40
+        journal = worker.journal
+        journal.publish(worker.ident, sha, worker.request, [("a"*40, "old"), (sha, "tip")], [], policy="hybrid")
+        url = "queue?id=" + first["id"]
+        old, tip = self.request(url)["jobs"]
+        self.assertEqual([old["options"]["mode"], tip["options"]["mode"]], ["quick", "full"])
+        self.assertFalse(tip["options"]["fail_fast"])
+        move = dict(action="top", seq=tip["seq"])
+        self.request("queue", other | move, code=400)
+        self.request("queue", first | move)
+        self.assertEqual(self.request(url)["jobs"][0]["sha"], sha)
+        run, _, _ = journal.claim(worker, sha)
+        cancel = first | dict(action="cancel", seq=tip["seq"])
+        self.request("queue", cancel, code=400)
+        self.request("queue", cancel | {"run_id": "a"*32}, code=400)
+        self.assertFalse(journal.cancelled(run))
+        self.request("queue", cancel | {"run_id": run})
+        self.assertTrue(self.request(url)["jobs"][0]["cancel_requested"])
+        self.assertEqual(self.request("queue", first | {"action": "clear"})["affected"], 1)
+        self.assertEqual(journal.finish(run, "PASS", 25, "", None, ""), "CANCELLED")
+        self.assertFalse(self.request(url)["jobs"])
+        self.assertEqual(self.request("history?state=CANCELLED")["runs"][0]["id"], run)
+
+    def test_one_off_settings_do_not_change_branch(self):
+        self.login()
+        for key in ("verify_mode", "queue_policy", "fail_fast"):
+            self.request("add", {"repo": "Test/Demo", key: "invalid"}, code=400)
+        entry = self.request("add", dict(repo="Test/Demo", queue_policy="manual", verify_mode="daily"))
+        original = self.path.read_bytes()
+        self.request("run", entry, code=400)
+        sha = "d"*40
+        journal = dashboard.Journal()
+        journal.publish(entry["id"], sha, "", [], [], policy="manual")
+        for invalid in ({"sha": "e"*40}, {"mode": []}, {"mode": "fake"}, {"targets": "--help"},
+                        {"targets": "x\ny"}, {"targets": 12}, {"fail_fast": "yes"}):
+            self.request("run", entry | invalid, code=400)
+        ticket = self.request("run", entry | dict(sha=sha, targets="Mini", mode="full", fail_fast=False))
+        self.assertEqual(ticket["sha"], sha)
+        waiting, = self.request("queue?id=" + entry["id"])["jobs"]
+        self.assertEqual(waiting["options"], dict(targets="Mini", mode="full", strict=True,
+                                                  leanchecker="yes", fail_fast=False))
+        self.assertEqual(self.path.read_bytes(), original)
+        self.request("queue", entry | dict(action="cancel", seq=waiting["seq"]))
+        self.assertEqual(self.request("requests/" + ticket["request"])["state"], "CANCELLED")
+        self.request("pause", entry)
+        self.request("run", entry, code=400)
 
     def test_management(self):
         self.login()

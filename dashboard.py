@@ -30,6 +30,11 @@ SESSIONS = {}
 HISTORY_SECRET = secrets.token_bytes(32)
 ATTEMPTS = deque()
 MAX_LOG = 128 * 1024
+RUN_DEFAULTS = {"verify_mode": "inherit", "queue_policy": "all", "fail_fast": "yes"}
+
+
+def run_defaults():
+    return {key: os.getenv(key.upper(), default) for key, default in RUN_DEFAULTS.items()}
 
 
 def normalize(data):
@@ -48,6 +53,7 @@ def normalize(data):
                    mathlib_cache=field("mathlib_cache", os.getenv("MATHLIB_CACHE", "auto")),
                    poll_seconds=field("poll_seconds", os.getenv("POLL_SECONDS", "300"), 6),
                    request=secrets.token_hex(10), paused=False)
+    project.update({key: field(key, value, 16) for key, value in run_defaults().items()})
     project.update({key: field(key, "", 6) for key in LIMIT_RANGES})
     if any(re.search(r"(github_pat_|ghp_)[A-Za-z0-9_]{20,}", val, re.I)
            for val in project.values() if isinstance(val, str)):
@@ -85,6 +91,7 @@ def update(action, data):
         elif action == "edit":
             # Clients predating the new settings must not silently disable checks.
             data = {**{key: entry.get(key, "") for key in LIMIT_RANGES},
+                    **{key: entry.get(key, value) for key, value in run_defaults().items()},
                     "version_policy": entry.get("version_policy", "pinned"),
                     "checks": entry.get("checks", ""),
                     "leanchecker": entry.get("leanchecker", "inherit")} | data
@@ -92,10 +99,24 @@ def update(action, data):
             # Tuning the next run must not enqueue a duplicate of the current tip.
             if (not data.get("github_token") and not data.get("clear_token")
                     and all(updated[k] == entry.get(k, data.get(k)) for k in updated
-                            if k not in LIMIT_RANGES and k not in ("request", "paused", "version_policy"))):
+                            if k not in LIMIT_RANGES and k not in ("request", "paused", "version_policy", "queue_policy", "fail_fast", "verify_mode"))):
                 updated["request"] = entry.get("request", "")
             entry.update(updated, paused=entry["paused"])
-        elif action in ("pause", "resume", "run"):
+        elif action == "run":
+            if entry.get("paused"):
+                raise ValueError("Branch is paused")
+            worker = from_project(entry)
+            options = request_options(worker, data)
+            tip = worker.journal.tip(worker.ident)
+            if tip:
+                if "sha" in data and data["sha"] != tip["sha"]:
+                    raise ValueError("Branch changed. Refresh and select the commit again.")
+                return {"id": worker.ident} | worker.journal.enqueue(worker.ident, tip["sha"], options)
+            if options or "sha" in data or worker.queue_policy == "manual":
+                raise ValueError("Wait for the first branch sync")
+            # Compatibility with older dashboards before the first successful sync.
+            entry["request"] = secrets.token_hex(10)
+        elif action in ("pause", "resume"):
             entry.update(paused=action == "pause", request=secrets.token_hex(10))
         else:
             raise ValueError("未知操作")
@@ -162,6 +183,48 @@ def metrics():
         return None
 
 
+def queue_worker(project_id):
+    for entry in projects(REGISTRY):
+        worker = from_project(entry)
+        if worker.ident == project_id:
+            return worker
+    raise ValueError("Unknown project")
+
+
+def queue_status(project_id):
+    worker = queue_worker(project_id)
+    jobs = worker.journal.queue(worker.ident)
+    for job in jobs:
+        if job["state"] != "RUNNING":
+            job["options"] = worker.resolve_options(job.get("options"))
+    return {"jobs": jobs}
+
+
+def queue_control(data):
+    worker = queue_worker(data.get("id"))
+    seq, run_id = data.get("seq"), data.get("run_id")
+    if seq is not None and (type(seq) is not int or not 0 < seq < 2**63):
+        raise ValueError("Invalid job number")
+    if run_id is not None and (not isinstance(run_id, str) or not re.fullmatch("[a-f0-9]{32}", run_id)):
+        raise ValueError("Invalid run ID")
+    if data.get("action") not in ("top", "up", "down", "cancel", "clear"):
+        raise ValueError("Unknown queue operation")
+    return worker.journal.control(worker.ident, data["action"], seq=seq, run_id=run_id)
+
+
+def request_options(worker, data):
+    options = {key: data[key] for key in ("mode", "targets", "fail_fast") if key in data}
+    targets = options.get("targets", "")
+    if (not isinstance(targets, str) or len(targets) > 512 or any(ord(c) < 32 for c in targets)
+            or re.search(r"(github_pat_|ghp_)[A-Za-z0-9_]{20,}", targets, re.I)):
+        raise ValueError("Invalid Lake targets")
+    if not isinstance(options.get("mode", ""), str) or type(options.get("fail_fast", True)) is not bool:
+        raise ValueError("Invalid verification options")
+    if options:
+        worker.resolve_options(options)
+    return options
+
+
 def verify_request(data):
     sha = data.get("sha")
     if not isinstance(sha, str) or not re.fullmatch("[a-fA-F0-9]{40}", sha):
@@ -170,7 +233,8 @@ def verify_request(data):
         if entry["repo"] == data.get("repo") and entry["branch"] == data.get("branch"):
             if entry.get("paused"):
                 raise ValueError("Branch is paused")
-            return Journal().enqueue(from_project(entry).ident, sha.lower())
+            worker = from_project(entry)
+            return worker.journal.enqueue(worker.ident, sha.lower(), request_options(worker, data))
     raise ValueError("Add this trusted repository and branch in the dashboard first")
 
 
@@ -248,7 +312,7 @@ def dashboard(selected):
         result = worker.status()
         if project.get("paused"):
             result["state"] = "PAUSED"
-        row = project | result
+        row = run_defaults() | project | result
         row["verifier_memory"] = memory
         row.setdefault("leanchecker", "inherit")
         row["has_token"] = bool(row.pop("_credential", ""))
@@ -317,6 +381,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if url.path == "/api/state":
                 result = dashboard(params.get("id", ""))
+            elif url.path == "/api/queue":
+                result = queue_status(params.get("id"))
             elif url.path == "/api/history":
                 result = Journal().history(params)
             elif url.path.startswith("/api/history/"):
@@ -384,6 +450,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(401, {"error": "Authentication required"})
                 if self.path in ("/api/history/preview", "/api/history/clear"):
                     return self.history_cleanup(data)
+                if self.path == "/api/queue":
+                    return self.respond(200, queue_control(data))
                 if self.path == "/api/deadline":
                     return self.respond(202, change_deadline(data))
                 if self.path == "/api/verify":
