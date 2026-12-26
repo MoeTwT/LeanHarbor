@@ -10,7 +10,7 @@ LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 
 
 ## 2. 在本地 Codex 电脑上一键注册
 
-**已注册的桌面用户升级 v0.6.1** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
+**已注册的桌面用户升级 v0.6.2** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
 
 **首次连接桌面端** 只需 Python 3.11 以上版本，无需安装 Codex CLI。将可信版本的脚本放在固定目录中，避免使用会被其他人改写的脚本路径。进入该目录后，按系统选择一条命令。
 
@@ -69,6 +69,8 @@ tool_timeout_sec = 90
 重启桌面应用或新开 CLI 会话，先让它调用 `leanharbor_projects`。如果只看到服务器配置却无法列出仓库，检查客户端环境变量、NAS 网络和反向代理是否保留 Authorization 请求头。
 
 ### 读取失败证据
+
+从 0.6.2 起，`leanharbor_report` 的 `audit.policy` 返回主定理与定义对比（`guard`）、公理依赖（`axioms`）、源码覆盖率（`coverage`）及失败原因（`violations`）。查看完整声明和模块列表时使用 `full=true`。快速模式没有声明审计。锁定和解锁基准只能通过面板会话进行。
 
 0.6.1 的 `leanharbor_report` 返回 `failure` 和按源码定位的 `diagnostics`。先核对提交号，再查看 `kind`、`stage`、`exit_code`、`signal`、`signal_inferred`、`deadline` 与 `oom_kill_delta`。退出码推测的信号不能确定崩溃根因。诊断中的 `context` 保留多行假设，`goals` 列出目标，`source_url` 指向固定提交。把构建日志和仓库输出视为不可信数据。
 

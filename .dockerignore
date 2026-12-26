@@ -13,3 +13,6 @@
 !versions.py
 !lean_diagnostics.py
 !failure.py
+!proof_guard.py
+!proof_policy.py
+!theorem_lock.py

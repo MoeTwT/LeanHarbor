@@ -1,6 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const icons = {
+  lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
   queue:'M9 5h12M9 12h12M9 19h12M3 5h1m-1 7h1m-1 7h1',
   top:'M4 4h16M12 21V8m-6 6 6-6 6 6', up:'M12 21V4m-7 7 7-7 7 7',
   external:'M5 19 19 5M6 5h13v13',
@@ -451,6 +452,7 @@ function renderDetail(p,data) {
   const r=p.result, s=p.source;
   $('info').innerHTML='<h2>'+esc(p.repo)+'</h2>'+badge(p);
   $('meta').innerHTML='<span>'+icon('branch')+esc(p.branch)+'</span><code>'+icon('commit')+esc(short(s.sha))+'</code><span>'+icon('clock')+(s.timestamp?tr('同步检查 ','Last checked ')+fmt(s.timestamp):tr('尚未同步','Not synced yet'))+'</span>';
+  if(p.proof_baseline) $('meta').insertAdjacentHTML('beforeend','<span class="credentialStatus">'+icon('lock')+tr('证明基准 ','Proof baseline ')+esc(short(p.proof_baseline.sha))+'</span>');
   if(p.has_token) $('meta').insertAdjacentHTML('beforeend','<span class="credentialStatus">'+tr('已配置分支令牌','Branch token set')+'</span>');
   const behind=r.sha && s.sha && r.sha!==s.sha;
   const relevant=p.state==='RUNNING'||(!behind && ['FAIL','PASS','CANCELLED'].includes(p.state));
@@ -505,7 +507,10 @@ function renderDetail(p,data) {
   $('workspaceFailure').hidden=r.state!=='FAIL' || !r.run_id;
   if(!$('workspaceFailure').hidden) {
     $('failureInfo').innerHTML=failureMarkup(r,short(r.sha));
-    $('openDiagnostics').dataset.run=r.run_id;
+    const button=$('openDiagnostics'), policy=r.failure?.kind==='policy';
+    button.dataset.run=r.run_id;
+    button.dataset.target=policy?'audit':'diagnostics';
+    button.innerHTML=icon('search')+(policy?tr('证明审计','Proof audit'):tr('问题定位','Diagnostics'));
   }
   const previous=data.log && !relevant ? tr('上一轮验证日志 · ','Previous run · ')+short(r.sha)+' · '+(names[r.state]||'')+'\n' : '';
   raw=((s.message?'ERROR  '+s.message+'\n\n':'')+previous+data.log).replace(/\x1b(?:\[[0-9;?]*[a-zA-Z]|\(B)/g,'').replace(/\r\n?/g,'\n');
@@ -614,6 +619,66 @@ function updateLimitState() {
 }
 $('limits').oninput=updateLimitState;
 $('limits').addEventListener('invalid',()=>{ $('limits').open=true; },true);
+const proofNames=text=>[...new Set((text||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean))];
+const defaultAxioms='propext\nClassical.choice\nQuot.sound';
+let editorBaseline;
+function showProofSettings(event) {
+  const pinned=!!editorBaseline;
+  const names=proofNames($('mainTheorems').value);
+  const ax=$('axiomPolicy').value, coverage=$('coveragePolicy').value;
+  for(const field of ['repo','branch','main_theorems','protected_definitions'])
+    $('settings').elements[field].readOnly=pinned;
+  $('quickNotice').hidden=$('verifyMode').value!=='quick';
+  $('baselineLine').hidden=!pinned;
+  $('baselineId').textContent=pinned?tr('基准已锁定 · ','Baseline locked · ')+short(editorBaseline.sha):'';
+  $('guardHint').textContent=pinned?tr('更换仓库、分支或受保护名称前，请先解除锁定。','Unlock before changing the repository, branch or protected names.'):
+    tr('保存主定理后运行一次审计。在「验证历史 → 证明审计」中选择可信的通过记录，锁定为基准。','Save your main theorems and run an audit. In History → Proof audit, lock a trusted passing run as the baseline.');
+  if(event?.target!==$('allowedAxioms')) $('allowedFields').hidden=ax==='off' && $('allowedAxioms').value===defaultAxioms;
+  if(event?.target!==$('requiredModules')) $('requiredFields').hidden=coverage==='report' && !$('requiredModules').value;
+  $('proofState').textContent=pinned?tr('已锁定 · ','Locked · ')+short(editorBaseline.sha):
+    names.length?names.length+tr(' 个主定理',names.length===1?' main theorem':' main theorems'):
+    ax==='off' && coverage==='report'?tr('仅报告','Report only'):tr('已配置','Configured');
+}
+function editProofSettings(p) {
+  editorBaseline=p?.proof_baseline||null;
+  $('proofSettings').open=false;
+  $('axiomPolicy').value=p?.axiom_policy||'off';
+  $('allowedAxioms').value=p?.allowed_axioms??defaultAxioms;
+  $('coveragePolicy').value=p?.coverage_policy||'report';
+  showProofSettings();
+}
+function validateProofSettings(data) {
+  const fail=(id,text)=>{
+    $('proofSettings').open=true;
+    $(id).focus();
+    throw Error(text);
+  };
+  const main=proofNames(data.main_theorems), defs=proofNames(data.protected_definitions);
+  if(!main.length && (data.axiom_policy==='main'||defs.length))
+    fail('mainTheorems',tr('请至少填写一个主定理。','Enter at least one main theorem.'));
+  if(main.length>32 || defs.length>32)
+    fail(main.length>32?'mainTheorems':'protectedDefinitions',tr('主定理和定义各限 32 个。','Enter up to 32 main theorems and 32 definitions.'));
+  if(proofNames(data.allowed_axioms).includes('sorryAx'))
+    fail('allowedAxioms',tr('白名单中不能包含 sorryAx。','Remove sorryAx from the allowlist.'));
+  if(data.coverage_policy==='required' && !proofNames(data.required_modules).length)
+    fail('requiredModules',tr('请至少填写一个必审模块。','Enter at least one required module.'));
+}
+$('proofSettings').oninput=showProofSettings;
+$('unlockBaseline').onclick=async()=>{
+  const id=editing, baseline=editorBaseline;
+  if(!baseline || !confirm(tr('立即解除基准锁定？后续审计只检查声明是否存在，直到重新锁定基准。','Unlock this baseline now? Future audits will only check declaration presence until a new baseline is locked.')+'\n'+baseline.sha)) return;
+  $('unlockBaseline').disabled=$('saveProject').disabled=true;
+  try {
+    await post('baseline',{id,action:'unlock',run_id:baseline.run_id});
+    if(editing===id && editorBaseline===baseline) {
+      editorBaseline=null;
+      $('formError').textContent='';
+      showProofSettings();
+    }
+    await refresh();
+  } catch(err) { if(editing===id) $('formError').textContent=err.message; }
+  finally { $('unlockBaseline').disabled=$('saveProject').disabled=false; }
+};
 function editor(p) {
   editing=p?.id||''; $('settings').reset(); $('formError').textContent='';
   $('formTitle').textContent=p?tr('编辑仓库','Edit repository'):tr('添加仓库','Add repository'); $('remove').hidden=!p;
@@ -623,6 +688,7 @@ function editor(p) {
   $('verifyMode').value=p?.verify_mode||'inherit';
   $('queuePolicy').value=p?.queue_policy||'all';
   $('failFast').value=p?.fail_fast||'yes';
+  editProofSettings(p);
   showPolicy();
   $('unsafeToken').hidden=safeTransport;
   $('credentials').open=false;
@@ -642,6 +708,7 @@ $('settings').onsubmit=async e=>{
   try {
     if([data.repo,data.branch,data.targets].some(value=>/(github_pat_|ghp_)[a-zA-Z0-9_]{20,}/.test(value)))
       throw Error(tr('请仅在「私有仓库令牌」中填写令牌。','Enter tokens only in the private repository token field.'));
+    validateProofSettings(data);
     validateChecks(data.checks);
     if(token && !data.clear_token) {
       if(!/^(github_pat_|ghp_)[a-zA-Z0-9_]{20,250}$/.test(token)) throw Error(tr('请使用 GitHub 个人访问令牌，建议创建只读的细粒度令牌。','Use a GitHub personal access token. We recommend a read-only, fine-grained token.'));
@@ -680,7 +747,7 @@ const modes={
 };
 const modeHints={
   inherit:tr('使用分支的严格模式和内核复检设置。','Uses the branch settings for strict checks and kernel replay.'),
-  quick:tr('仅构建所选目标，跳过声明审计、内核复检和自定义步骤。','Builds only the selected targets. Skips the audit, replay and custom checks.'),
+  quick:tr('仅构建所选目标，跳过声明审计、证明保护、内核复检和自定义步骤。','Builds only the selected targets. Skips the audit, proof safeguards, replay and custom checks.'),
   daily:tr('构建并审计声明，按分支设置执行严格检查和自定义步骤，跳过内核复检。','Builds and audits declarations with branch strictness and custom checks. Skips replay.'),
   full:tr('对所选目标强制执行严格检查和内核复检。','Requires strict checks and kernel replay for the selected targets.'),
   paper:tr('在干净的工作目录中完整验证所选目标，耗时可能更长。','Runs full checks on the selected targets in a clean workspace. This may take longer.')
@@ -706,6 +773,7 @@ function scopeText(o) {
   return [modes[o.mode],o.targets].filter(Boolean).join(' · ');
 }
 function showPolicy() {
+  $('quickNotice').hidden=$('verifyMode').value!=='quick';
   const mode=$('verifyMode').value, policy=$('queuePolicy').value;
   $('modeHint').textContent=modeHints[mode];
   $('queueHint').textContent=policyHints[policy]||'';
@@ -1115,6 +1183,7 @@ function historicalLog() {
   else $('historyLogs').textContent=detailRun?.state==='RUNNING'?tr('等待验证日志…','Waiting for logs…'):tr('本次验证未记录日志。','No log was recorded for this run.');
 }
 const failureTitles={
+  policy:tr('证明保护检查未通过','Proof safeguards failed'),
   timeout:tr('验证超时','Verification timed out'),
   oom:tr('容器内存不足','Out of memory in the container'),
   segfault:tr('进程崩溃 · 疑似段错误','Process crash · possible segmentation fault'),
@@ -1142,6 +1211,7 @@ function failureMarkup(run,sha) {
   if(f.signal) evidence.push(f.signal_inferred?tr('疑似 ','possible ')+f.signal:f.signal);
   if(f.oom_kill_delta>0) evidence.push('cgroup oom_kill +'+f.oom_kill_delta);
   const message={
+    policy:tr('打开「证明审计」查看未通过的规则。','Open Proof audit to see the failed rules.'),
     oom:tr('命令执行期间，容器发生了 OOM 终止事件。计数器不能确定被终止的进程。','The container recorded an OOM kill during this command. The counter does not identify the victim.'),
     killed:tr('无法仅凭退出状态确定终止原因，请核对宿主机日志。','The exit status alone cannot explain the kill. Check the host logs.'),
     segfault:tr('退出状态与段错误相符，具体原因需结合崩溃日志判断。','The status suggests a segmentation fault. Check the crash log to determine the cause.'),
@@ -1234,10 +1304,107 @@ function checksReport(checks) {
     checks.map(c=>'<div><span class="badge '+esc(c.state)+'">'+esc(labels[c.state]||tr('未知','Unknown'))+'</span><code>'+
       esc(c.command)+'</code></div>').join('')+'</details>';
 }
+function proofList(label,values,problem=false) {
+  if(!values?.length) return '';
+  return '<details class="proofList"'+(problem?' open':'')+'><summary'+(problem?' class="danger"':'')+'>'+label+' · '+values.length+'</summary>'+
+    '<div>'+values.map(value=>'<code>'+esc(value)+'</code>').join('')+'</div></details>';
+}
+function statementMarkup(row,label) {
+  if(!row) return '';
+  return '<div class="proofStatement"><small>'+label+' · <code title="'+esc(row.fingerprint)+'">'+esc(row.fingerprint?.slice(0,12))+'</code></small>'+
+    '<pre>'+esc(row.type)+(row.kind==='definition'?' :=\n'+esc(row.value):'')+'</pre></div>';
+}
+function guardChanges(guard) {
+  const labels={missing:tr('缺失','Missing'),changed:tr('已变化','Changed'),
+    unchanged:tr('一致','Unchanged'),unbaselined:tr('仅监控','Monitored')};
+  return (guard.changes||[]).map((change,i)=>{
+    const changed=change.status==='changed', failed=changed||change.status==='missing';
+    const kind=change.kind==='definition'?tr('定义','Definition'):tr('定理','Theorem');
+    return '<details class="protectedName"'+(failed||(!i&&!guard.baseline_sha)?' open':'')+'><summary>'+
+      '<span class="'+(failed?'danger':change.status==='unchanged'?'proofGood':'')+'">'+labels[change.status]+'</span> '+
+      kind+' · <code>'+esc(change.name)+'</code></summary>'+
+      (failed?statementMarkup(change.before,tr('基准','Baseline')):'')+
+      statementMarkup(change.after,tr('本次','This run'))+'</details>';
+  }).join('');
+}
+function proofPanel(audit,run) {
+  if(!audit.policy?.guard || !audit.policy.axioms || !audit.policy.coverage) return '';
+  const {guard:g,axioms:a,coverage:c,violations}=audit.policy;
+  const project=rows.find(p=>p.repo===run.repo && p.branch===run.branch);
+  const pinned=project?.proof_baseline;
+  const names=proofNames(project?.main_theorems),defs=proofNames(project?.protected_definitions);
+  const statements=audit.statements||[];
+  const canLock=!pinned && run.state==='PASS' && audit.ok && names.length &&
+    names.length+defs.length===statements.length && statements.every(row=>
+      (row.kind==='theorem'?names:defs).includes(row.name));
+  const issues=violations||[], blocked=a.blocked||[];
+  const axScope={off:tr('仅报告','Report only'),main:tr('主定理','Main theorems'),all:tr('所有定理','All theorems')};
+  const covScope={report:tr('仅报告','Report only'),required:tr('必审模块','Required modules'),all:tr('全部源码','All included sources')};
+  const watched=g.changes?.length;
+  const covered=c.source_count?Math.min(100,c.audited_count/c.source_count*100):0;
+  const status=issues.length?tr('有未通过的规则','Rules failed'):
+    watched||a.policy!=='off'||c.policy!=='report'?tr('已通过','Passed'):tr('仅报告','Report only');
+  const livePin=pinned && pinned.run_id===run.id;
+  return '<section id="proofReport"><div class="proofHeading"><b>'+tr('证明保护','Proof safeguards')+'</b>'+
+    '<span class="'+(issues.length?'danger':'proofGood')+'">'+status+'</span></div>'+
+    (issues.length?'<ul class="proofIssues">'+issues.map(issue=>'<li>'+esc(localizeError(issue))+'</li>').join('')+'</ul>':'')+
+    (watched?'<div id="guardChanges"><div class="proofHeading"><b>'+tr('受保护声明','Protected declarations')+' · '+watched+'</b>'+
+      (g.baseline_sha?'<span>'+tr('对比基准 ','Compared with ')+esc(short(g.baseline_sha))+'</span>':'')+
+      (livePin?'<span class="proofGood">'+icon('lock')+tr('当前基准','Current baseline')+'</span>':
+        canLock?'<button class="outline" id="lockBaseline">'+icon('lock')+tr('锁定为基准','Lock as baseline')+'</button>':'')+
+      '</div><p id="baselineError" class="error" role="alert"></p>'+guardChanges(g)+'</div>':'')+
+    '<details id="axiomReport"'+(blocked.length||a.missing_theorems?.length?' open':'')+'><summary>'+
+      tr('公理白名单','Axiom allowlist')+' · '+axScope[a.policy]+'<span'+(blocked.length?' class="danger"':'')+'>'+
+      (blocked.length?tr('未获准 ','Blocked ')+blocked.length:tr('使用 ','Used ')+a.used.length)+'</span></summary>'+
+      proofList(tr('未获准公理','Blocked axioms'),blocked,true)+proofList(tr('缺失的主定理','Missing main theorems'),a.missing_theorems,true)+
+      (a.affected_count?'<p>'+tr('受影响定理 ','Affected theorems ')+a.affected_count+'</p>':'')+
+      (a.examples||[]).map(x=>'<code class="axiomExample">'+esc(x.path?.length?x.path.join(' → '):
+        x.theorem+tr(' 依赖 ',' depends on ')+x.axiom)+'</code>').join('')+
+      (a.policy!=='off'?(a.allowed?.length?proofList(tr('允许的公理','Allowed axioms'),a.allowed):
+        '<p>'+tr('不允许依赖任何公理。','No axioms allowed.')+'</p>'):'')+
+      proofList(tr('实际依赖','Axioms used'),a.used)+proofList(tr('项目声明','Declared in project'),a.declared)+'</details>'+
+    '<details id="coverageReport"'+(c.missing?.length||c.ambiguous?.length||c.missing_required?.length?' open':'')+'><summary>'+
+      tr('源码覆盖','Source coverage')+' · '+covScope[c.policy]+'<span>'+c.audited_count+' / '+c.source_count+'</span></summary>'+
+      '<div class="coverageTrack"><progress max="100" value="'+covered+'" aria-label="'+tr('源码覆盖','Source coverage')+'"></progress>'+
+      '<small>'+tr('源码文件 ','Sources ')+c.source_count+tr(' · 已编译 ',' · Compiled ')+c.compiled_count+tr(' · 已审计 ',' · Audited ')+c.audited_count+'</small></div>'+
+      proofList(tr('缺失的必审模块','Missing required modules'),c.missing_required,c.policy!=='report')+
+      proofList(tr('未覆盖源码','Uncovered sources'),c.missing,c.policy==='all')+
+      proofList(tr('匹配不明确','Ambiguous sources'),c.ambiguous,c.policy==='all')+
+      proofList(tr('必审模块','Required modules'),c.required)+proofList(tr('已排除','Excluded'),c.excluded)+'</details></section>';
+}
+$('auditSection').addEventListener('click',async event=>{
+  const button=event.target.closest('#lockBaseline');
+  if(!button || button.disabled) return;
+  const run=detailRun, project=rows.find(p=>p.repo===run.repo && p.branch===run.branch);
+  if(!project || project.proof_baseline) {
+    $('baselineError').textContent=localizeError('Baseline changed. Refresh and try again.');
+    return;
+  }
+  if(!confirm(tr('将本次声明锁定为可信基准？以后验证发现声明缺失或发生变化时将失败。','Trust these declarations as the baseline? Missing or changed declarations will fail future audits.')+
+    '\n'+run.repo+' · '+run.branch+'\n'+run.sha+'\n\n'+run.audit.statements.map(s=>s.name).join('\n'))) return;
+  button.disabled=true;
+  try {
+    const result=await post('baseline',{id:project.id,run_id:run.id,action:'lock'});
+    const p=rows.find(row=>row.id===project.id);
+    if(p) p.proof_baseline=result.proof_baseline;
+    if(detailRun===run && button.isConnected) {
+      $('baselineError').textContent='';
+      const label=document.createElement('span');
+      label.className='proofGood'; label.textContent=tr('当前基准','Current baseline');
+      button.replaceWith(label);
+    }
+    refresh();
+  } catch(err) {
+    if(detailRun===run && button.isConnected) {
+      $('baselineError').textContent=err.message;
+      button.disabled=false;
+    }
+  }
+});
 function renderAudit(audit) {
   const panel=$('auditSection');
   if(detailRun?.options?.mode==='quick') {
-    panel.innerHTML='<p class="message">'+tr('快速验证仅构建，未执行证明审计。','Quick builds skip proof auditing.')+'</p>'+runLimits(detailRun.limits);
+    panel.innerHTML='<p class="message">'+tr('快速验证仅构建，未执行证明审计和保护检查。','Quick builds skip the audit and proof safeguards.')+'</p>'+runLimits(detailRun.limits);
     return;
   }
   if(!audit) {
@@ -1255,8 +1422,10 @@ function renderAudit(audit) {
   ];
   panel.innerHTML='<div class="auditStats">'+stats.map(([label,n])=>'<div>'+esc(label)+'<b>'+esc(n)+'</b></div>').join('')+'</div>'+
     (audit.toolchain==='v4.36.0' && [139,-11].includes(audit.leanchecker_exit_code??audit.replay?.exit_code)?replayAdvisory():'')+
-    replayPanel(audit.replay)+runLimits(audit.limits||detailRun?.limits)+
-    (audit.stopped_early?'<p class="message">'+tr('发现未完成的证明或定义，已提前停止。','Stopped early after finding unfinished proofs or definitions.')+'</p>':'')+
+    proofPanel(audit,detailRun)+replayPanel(audit.replay)+runLimits(audit.limits||detailRun?.limits)+
+    (audit.stopped_early?'<p class="message">'+(audit.policy?.violations?.length?
+      tr('证明保护检查未通过，已提前停止。','Stopped early because proof safeguards failed.'):
+      tr('发现未完成的证明或定义，已提前停止。','Stopped early after finding unfinished proofs or definitions.'))+'</p>':'')+
     checksReport(audit.checks)+
     (audit.errors||[]).map(err=>'<p class="danger message">'+esc(localizeError(err))+'</p>').join('')+
     ((audit.unfinished_definitions||[]).length?'<p class="danger message">'+tr('未完成定义','Unfinished definitions')+' · '+esc(audit.unfinished_definitions.join(' · '))+'</p>':'')+
@@ -1348,7 +1517,7 @@ $('openDiagnostics').onclick=$('meta').onclick=$('historyList').onclick=e=>{
   $('runBody').hidden=true; $('runError').hidden=true;
   $('diagnosticsTab').textContent=tr('问题定位','Diagnostics');
   $('exportReport').disabled=true; toggle($('historicalErrors'),false);
-  showSection(button.id==='openDiagnostics'?'diagnostics':'log');
+  showSection(button.dataset.target||'log');
   $('runDetail').showModal(); $('runDetail').scrollTop=0; loadRun(button.dataset.run);
 };
 $('closeDetail').onclick=()=>$('runDetail').close();

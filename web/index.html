@@ -28,7 +28,7 @@
 </div></header>
 <section id="login" hidden>
  <img src="/harbor.svg" alt="" width="640" height="330">
- <form id="signin"><h1>登录 LeanHarbor <small>v0.6.1</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
+ <form id="signin"><h1>登录 LeanHarbor <small>v0.6.2</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
  <label>管理密码<input name="password" required type="password" placeholder="输入管理密码" autocomplete="current-password"></label>
  <div class="error" role="alert" id="loginError"></div>
  <button class="primary" data-icon="arrow">进入工作台</button></form>
@@ -264,6 +264,35 @@
   <option value="preview">自动试跑最新版（含 RC）</option>
  </select></label>
  <p id="versionHint">新版本在独立环境中试跑，不修改源仓库或常规验证结果。仅更改此策略不会重跑锁定版本。</p>
+ <details id="proofSettings" class="optionPanel">
+  <summary>证明保护 <span id="proofState"></span></summary>
+  <p class="tokenAlert" id="quickNotice" hidden>快速验证跳过证明保护。请选择包含声明审计的模式。</p>
+  <div class="baselineLine" id="baselineLine" hidden>
+   <strong id="baselineId"></strong>
+   <button id="unlockBaseline" type="button" class="plain danger">解除锁定</button>
+  </div>
+  <p id="guardHint"></p>
+  <label>主定理<textarea id="mainTheorems" name="main_theorems" rows="2" spellcheck="false" autocapitalize="none" placeholder="MyProject.main_theorem"></textarea></label>
+  <label>保护的定义（def / abbrev）<textarea id="protectedDefinitions" name="protected_definitions" rows="2" spellcheck="false" autocapitalize="none" placeholder="MyProject.Predicate"></textarea></label>
+  <p>每行一个完整名称。仅监控时检查声明是否存在，锁定后比较定理类型及所选定义的类型和内容。</p>
+  <div class="policyGroup">
+   <label>公理白名单<select id="axiomPolicy" name="axiom_policy">
+    <option value="off">仅报告</option><option value="main">限制主定理</option><option value="all">限制所有定理</option>
+   </select></label>
+   <div id="allowedFields" hidden>
+    <label>允许的公理<textarea id="allowedAxioms" name="allowed_axioms" rows="3" spellcheck="false" autocapitalize="none"></textarea></label>
+    <p>每行一个公理名。留空表示不允许依赖任何公理。不能放行 sorryAx。</p>
+   </div>
+  </div>
+  <div class="policyGroup">
+   <label>源码覆盖范围<select id="coveragePolicy" name="coverage_policy">
+    <option value="report">仅报告</option><option value="required">检查必审模块</option><option value="all">检查全部未排除的源码</option>
+   </select></label>
+   <label id="requiredFields">必审模块<textarea id="requiredModules" name="required_modules" rows="2" spellcheck="false" autocapitalize="none" placeholder="MyProject.Main"></textarea></label>
+   <label>排除路径（可选）<textarea id="excludePaths" name="exclude_paths" rows="2" spellcheck="false" autocapitalize="none" placeholder="Examples/*.lean"></textarea></label>
+   <p>每行一个相对仓库根目录的路径模式。排除路径只影响覆盖统计，不能跳过必审模块。</p>
+  </div>
+ </details>
  <details id="limits" class="optionPanel">
   <summary>资源与超时 <span id="limitState"></span></summary>
   <p>仅改这些设置不会触发重跑，从本分支下次验证起生效。留空沿用默认设置。容器的 CPU 和内存上限请在 Compose 中修改。</p>

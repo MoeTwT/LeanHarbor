@@ -346,8 +346,9 @@ class Journal:
                         summary[:500], json.dumps(failure) if state == "FAIL" and failure else None, run_id))
             # A checker crash is terminal for this job. A manual retry creates a new job.
             crashed = (audit or {}).get("leanchecker_exit_code") in (139, -11)
+            policy_failed = (failure or {}).get("kind") == "policy"
             db.execute("UPDATE jobs SET state=?,due=? WHERE run_id=?",
-                       (state, -1 if crashed or state == "CANCELLED" else time.time() + 300, run_id))
+                       (state, -1 if crashed or policy_failed or state == "CANCELLED" else time.time() + 300, run_id))
             return state
 
     @staticmethod

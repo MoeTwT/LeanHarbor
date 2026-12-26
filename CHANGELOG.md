@@ -1,5 +1,12 @@
 # LeanHarbor milestones
 
+## 0.6.2
+
+- Lock main theorem types and selected definition bodies to a reviewed passing audit per branch. Show statement changes in history and keep snapshots across history cleanup.
+- Check transitive axiom dependencies against an optional allowlist and show affected theorems and available reference paths.
+- Report source coverage and optionally require selected modules or all in-scope sources. Rebuild project outputs for enforced audits to prevent stale modules from hiding omissions.
+- Include safeguard results in JSON and MCP reports. Existing branches retain their default pass criteria.
+
 ## 0.6.1
 
 - Group Lean diagnostics by file, preserve hypotheses and goals, copy an issue with its SHA and open the matching GitHub source line. Error filtering follows diagnostic boundaries.

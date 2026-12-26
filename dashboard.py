@@ -19,6 +19,7 @@ import audit
 import checks
 import credentials
 import failure
+import proof_guard
 import versions
 from harbor import record, valid_duration, LIMIT_RANGES, MIRROR_ROOT, REGISTRY, from_project, projects, read, update_pending
 from journal import Journal, merge_diagnostics, source_links
@@ -55,6 +56,7 @@ def normalize(data):
                    mathlib_cache=field("mathlib_cache", os.getenv("MATHLIB_CACHE", "auto")),
                    poll_seconds=field("poll_seconds", os.getenv("POLL_SECONDS", "300"), 6),
                    request=secrets.token_hex(10), paused=False)
+    project.update(proof_guard.settings(data))
     project.update({key: field(key, value, 16) for key, value in run_defaults().items()})
     project.update({key: field(key, "", 6) for key in LIMIT_RANGES})
     if any(re.search(r"(github_pat_|ghp_)[A-Za-z0-9_]{20,}", val, re.I)
@@ -92,12 +94,16 @@ def update(action, data):
             entries.remove(entry)
         elif action == "edit":
             # Clients predating the new settings must not silently disable checks.
-            data = {**{key: entry.get(key, "") for key in LIMIT_RANGES},
+            data = {**proof_guard.settings(entry),
+                    **{key: entry.get(key, "") for key in LIMIT_RANGES},
                     **{key: entry.get(key, value) for key, value in run_defaults().items()},
                     "version_policy": entry.get("version_policy", "pinned"),
                     "checks": entry.get("checks", ""),
                     "leanchecker": entry.get("leanchecker", "inherit")} | data
             updated = normalize(data)
+            if entry.get("proof_baseline") and any(updated[key] != entry.get(key, "") for key in
+                    ("repo", "branch", "main_theorems", "protected_definitions")):
+                raise ValueError("Unlock the baseline before changing the branch or protected names")
             # Tuning the next run must not enqueue a duplicate of the current tip.
             if (not data.get("github_token") and not data.get("clear_token")
                     and all(updated[k] == entry.get(k, data.get(k)) for k in updated
@@ -149,6 +155,24 @@ def update(action, data):
     if action != "add" and (action in ("remove", "pause") or previous_id != entry["id"]):
         Journal().cancel_requests(previous_id)
     return {"id": entry["id"]}
+
+
+def change_baseline(data):
+    entries = projects(REGISTRY)
+    entry = next((e for e in entries if e.get("id") == data.get("id")), None)
+    run_id = data.get("run_id")
+    if (not entry or set(data) != {"id", "action", "run_id"} or not isinstance(run_id, str)
+            or not re.fullmatch("[a-f0-9]{32}", run_id)):
+        raise ValueError("Invalid baseline request")
+    old = entry.get("proof_baseline")
+    if data["action"] == "lock" and not old:
+        entry["proof_baseline"] = proof_guard.pin(entry, Journal().detail(run_id))
+    elif data["action"] == "unlock" and old and old["run_id"] == run_id:
+        del entry["proof_baseline"]
+    else:
+        raise ValueError("Baseline changed. Refresh and try again.")
+    save(entries)
+    return {"id": entry["id"], "proof_baseline": proof_guard.metadata(entry.get("proof_baseline"))}
 
 
 def log_tail(path, limit=MAX_LOG):
@@ -319,7 +343,8 @@ def dashboard(selected):
         result = worker.status()
         if project.get("paused"):
             result["state"] = "PAUSED"
-        row = run_defaults() | project | result
+        row = run_defaults() | project | result | proof_guard.settings(project)
+        row["proof_baseline"] = proof_guard.metadata(project.get("proof_baseline"))
         row["verifier_memory"] = memory
         row.setdefault("leanchecker", "inherit")
         row["has_token"] = bool(row.pop("_credential", ""))
@@ -460,6 +485,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(401, {"error": "Authentication required"})
                 if self.path in ("/api/history/preview", "/api/history/clear"):
                     return self.history_cleanup(data)
+                if self.path == "/api/baseline":
+                    if self.bearer():
+                        return self.respond(403, {"error": "Use a dashboard session without an API token"})
+                    return self.respond(200, change_baseline(data))
                 if self.path == "/api/queue":
                     return self.respond(200, queue_control(data))
                 if self.path == "/api/deadline":

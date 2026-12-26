@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Required, TypedDict
 from urllib.parse import urlencode, urlsplit
 
-CLIENT_VERSION = "0.6.1"
+CLIENT_VERSION = "0.6.2"
 
 
 class ClientError(Exception):
@@ -321,7 +321,18 @@ class Client:
         report["diagnostics"] = items
         if report.get("audit"):
             report["audit"] = {k: v for k, v in report["audit"].items()
-                               if k not in ("theorems", "modules")}
+                               if k not in ("theorems", "modules", "statements")}
+            policy = report["audit"].get("policy") or {}
+            for change in (policy.get("guard") or {}).get("changes", []):
+                for side in ("before", "after"):
+                    if change.get(side):
+                        change[side] = {"fingerprint": change[side].get("fingerprint")}
+            coverage = policy.get("coverage") or {}
+            for key in ("missing", "ambiguous", "excluded", "missing_required"):
+                if len(coverage.get(key, [])) > 40:
+                    coverage[key + "_count"] = len(coverage[key])
+                    coverage[key] = coverage[key][:40]
+                    coverage["truncated"] = True
         return report
 
     def request(self, request, wait=0, sha=None):
@@ -462,7 +473,7 @@ TOOLS: dict[str, tuple[str, dict[str, Argument], list[str]]] = {
                  "limit": {"type": "integer", "minimum": 1, "maximum": 100},
                  "offset": {"type": "integer", "minimum": 0}}, []),
     "report": (("Read a run by history id or result.run_id, including automatic runs. "
-                "Check audit_progress for live audit updates. Use full for the stored report."),
+                "Check audit_progress for live updates and audit.policy for statement changes, axiom dependencies and coverage. Use full for statement text and complete source lists."),
                {"id": STRING, "full": {"type": "boolean"}}, ["id"]),
     "verify": (("Start a fresh check of an already pushed, trusted commit on a monitored branch. "
                 "Supply owner/repo, the exact branch and full SHA. This runs repository code on the NAS."),

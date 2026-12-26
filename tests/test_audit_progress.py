@@ -118,7 +118,7 @@ class TestAuditStages(unittest.TestCase):
             seen.append((live["stage"], live["audit_progress"]["phase"]))
             self.assertIn("now", live)
 
-        def fake_audit(work, check, mode, *, fail_fast=False):
+        def fake_audit(work, check, mode, *, fail_fast=False, **kwargs):
             check("lake", "env", "lean", "--run", "Inspect.lean")
             if status != "unavailable":
                 check("lake", "env", "leanchecker", "--verbose", "Demo")

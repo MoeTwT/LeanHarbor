@@ -323,3 +323,46 @@ class TestHarbor(unittest.TestCase):
         self.assertEqual(item["goals"], ["1 + 1 = 2"])
         self.assertEqual(item["source_url"],
                          f"https://github.com/example/proofs/blob/{sha}/Mini.lean#L{item['line']}")
+
+    @unittest.skipUnless(os.getenv("TEST_LEAN") == "1", "requires local Lean and Lake")
+    def test_protection_across_commits(self):
+        import proof_guard
+        worker = self.h
+        worker.verify_mode = "daily"
+        worker.strict = False
+        worker.proof_settings = proof_guard.settings(dict(main_theorems="result", protected_definitions="P",
+                                                          axiom_policy="main", coverage_policy="all"))
+        (self.remote / "lean-toolchain").write_text(os.getenv("TEST_AUDIT_TOOLCHAIN", "leanprover/lean4:v4.37.1"))
+        (self.remote / "Mini").mkdir()
+        (self.remote / "Mini/Extra.lean").write_text("theorem extra : True := True.intro\n")
+
+        def verify(statement="(n : Nat) : P n := rfl", pred="n = n", extra="import Mini.Extra", helper=""):
+            (self.remote / "Mini.lean").write_text(
+                f"{extra}\ndef P (n : Nat) : Prop := {pred}\n{helper}\ntheorem result {statement}\n")
+            self.git("add", ".")
+            self.git("commit", "-qm", "change")
+            worker.sync_once()
+            self.assertTrue(worker.verify_once())
+            run = worker.journal.detail(worker.run_id)
+            self.assertIn("policy", run["audit"] or {}, run["log"])
+            return run
+
+        base = verify()
+        self.assertEqual(base["state"], "PASS", base["log"])
+        worker.proof_baseline = proof_guard.pin(worker.proof_settings | dict(repo=worker.repo, branch=worker.branch), base)
+        changed = verify("(n : Nat) (_h : n ≤ 100) : P n := rfl")
+        self.assertEqual(changed["failure"]["kind"], "policy")
+        self.assertEqual(changed["audit"]["policy"]["guard"]["changes"][0]["status"], "changed")
+        drift = verify("(n : Nat) : P n := True.intro", pred="True")
+        self.assertEqual(drift["audit"]["policy"]["guard"]["changes"][1]["status"], "changed")
+        untrusted = verify("(n : Nat) : P n := assumeP n", helper="axiom assumeP : ∀ n, P n")
+        self.assertEqual(untrusted["audit"]["policy"]["axioms"]["blocked"], ["assumeP"])
+        omitted = verify(extra="")
+        self.assertEqual(omitted["audit"]["policy"]["coverage"]["missing"], ["Mini/Extra.lean"])
+        for run in (changed, drift, untrusted, omitted):
+            self.assertEqual(run["state"], "FAIL")
+            self.assertEqual(run["audit"]["policy"]["guard"]["baseline_sha"], base["sha"])
+            self.assertEqual(run["failure"]["kind"], "policy")
+            self.assertFalse(run["audit"]["ok"])
+        fixed = verify("(k : Nat) : P k := by rfl")
+        self.assertEqual(fixed["state"], "PASS", fixed["log"])

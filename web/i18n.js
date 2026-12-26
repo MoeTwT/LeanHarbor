@@ -24,6 +24,14 @@ languageButton.onclick = () => {
 };
 
 const labels = {
+  '证明保护':'Proof safeguards','快速验证跳过证明保护。请选择包含声明审计的模式。':'Quick builds skip safeguards. Choose a mode that audits declarations.',
+  '解除锁定':'Unlock baseline','主定理':'Main theorems','保护的定义（def / abbrev）':'Protected definitions (def / abbrev)',
+  '每行一个完整名称。仅监控时检查声明是否存在，锁定后比较定理类型及所选定义的类型和内容。':'One qualified name per line. Monitoring checks presence. Lock a baseline to compare theorem types and the types and bodies of selected definitions.',
+  '公理白名单':'Axiom allowlist','仅报告':'Report only','限制主定理':'Enforce for main theorems','限制所有定理':'Enforce for all theorems','允许的公理':'Allowed axioms',
+  '每行一个公理名。留空表示不允许依赖任何公理。不能放行 sorryAx。':'One axiom per line. An empty list blocks every axiom. You cannot allow sorryAx.',
+  '源码覆盖范围':'Source coverage','检查必审模块':'Require selected modules','检查全部未排除的源码':'Require all included sources',
+  '必审模块':'Required modules','排除路径（可选）':'Excluded paths (optional)',
+  '每行一个相对仓库根目录的路径模式。排除路径只影响覆盖统计，不能跳过必审模块。':'One repository-relative glob per line. Exclusions affect coverage only. Required modules remain mandatory.',
   '验证模式':'Verification mode', '队列策略':'Queue policy', '已取消':'Cancelled', '队列':'Queue',
   '留空沿用分支目标':'Leave blank for branch targets', '发现未完成证明或定义时':'On unfinished proofs or definitions',
   '加入队列':'Add to queue','验证队列':'Verification queue','关闭队列':'Close queue','清空等待队列':'Clear waiting jobs',
@@ -137,6 +145,18 @@ const errorsEn = {
   '附加检查补全解释器后超过 8192 字符':'Custom checks exceed 8192 characters after adding interpreters.'
 };
 const errorsZh = {
+  'Protected declaration missing or invalid baseline':'受保护声明缺失或基准无效。',
+  'Invalid baseline request':'基准请求无效。',
+  'Use repository-relative exclusion patterns':'排除路径须相对于仓库根目录。',
+  'No Lean sources in coverage scope':'覆盖范围内没有 Lean 源码。',
+  'sorryAx cannot be approved':'白名单中不能包含 sorryAx。',
+  'Main theorem axiom checks require a main theorem':'限制主定理的公理依赖时请至少填写一个主定理。',
+  'Required module checks need at least one module':'请至少填写一个必审模块。',
+  'Unlock the baseline before changing the branch or protected names':'请先解除基准锁定，再修改分支或受保护的名称。',
+  'Baseline changed. Refresh and try again.':'基准已变化，请刷新后重试。',
+  'Select a passing audit with matching protected names':'请选择受保护名称一致且审计通过的记录。',
+  'A protected name cannot be both a theorem and a definition':'同一名称不能同时作为主定理和受保护的定义。',
+  'Protected definitions require a main theorem':'保护定义时请至少填写一个主定理。',
   'Branch changed. Refresh and select the commit again.':'分支已更新，请重新打开验证窗口。',
   'Branch is paused':'分支已暂停，请先恢复监控。',
   'Wait for the first branch sync':'请等待分支首次同步完成。',
@@ -163,7 +183,22 @@ const errorsZh = {
 function localizeError(text) {
   if (!isEnglish && text?.startsWith('Replay timeout reached.')) return '达到复检单独时限。请增加或清空复检超时。';
   if (!isEnglish && text?.startsWith('Run timeout reached during replay.')) return '内核复检时已用完总时限。请增加总超时。';
-  if (!isEnglish) return Object.hasOwn(errorsZh, text) ? errorsZh[text] : text;
+  if (!isEnglish) {
+    const labels={'Unapproved axiom dependencies':'未获准的公理依赖','Main theorem not audited':'未审计的主定理',
+      'Required modules not audited':'未审计的必审模块','Sources not audited':'未审计的源码','Ambiguous sources':'匹配不明确的源码'};
+    const issue=/^(.+?)( \(\d+\))?: (.+)$/.exec(text);
+    if(issue && Object.hasOwn(labels,issue[1])) return labels[issue[1]]+(issue[2]||'')+' · '+issue[3];
+    const guard=/^(definition|theorem) (.+): (missing|changed)$/.exec(text);
+    if(guard) return (guard[1]==='definition'?'定义':'定理')+' '+guard[2]+(guard[3]==='missing'?' 缺失':' 已变化');
+    const fields={main_theorems:'主定理',protected_definitions:'保护的定义',allowed_axioms:'允许的公理',
+      required_modules:'必审模块',exclude_paths:'排除路径',axiom_policy:'公理白名单',coverage_policy:'源码覆盖范围'};
+    const reasons={'Invalid or oversized':'格式无效或超过 8192 字节','At most 32 names in':'最多填写 32 个名称',
+      'Invalid control character in':'含有无效控制字符','Expected one Lean name per line in':'每行请填写一个 Lean 名称','Invalid':'设置无效'};
+    const field=/^(.+) ([a-z_]+)$/.exec(text);
+    if(field && Object.hasOwn(fields,field[2]) && Object.hasOwn(reasons,field[1]))
+      return fields[field[2]]+' · '+reasons[field[1]];
+    return Object.hasOwn(errorsZh, text) ? errorsZh[text] : text;
+  }
   if (!text) return text;
   const line = /^附加检查第 (\d+) 行：(.*)$/.exec(text);
   if (line) return 'Custom check, line ' + line[1] + ' · ' + localizeError(line[2]);

@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 0.6.1](CHANGELOG.md)
+[Version 0.6.2](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -36,7 +36,16 @@ Use **Verify now** to queue the displayed commit, even during a run. Override th
 | full | Require strict checks and kernel replay for the selected targets, then run configured custom steps |
 | paper | Full verification in a fresh temporary checkout with existing toolchain and Mathlib cache policy |
 
-Even a clean replay covers the selected targets only. It cannot establish that the statement matches a paper or reject every custom axiom. History records the scope. With strict checks, `FAIL_FAST=yes` stops before replay on unfinished proofs or definitions and retains the audit. Setting it to `no` allows replay before the final verdict.
+Even a clean replay covers the selected targets only. Review the statement against the paper yourself. Custom axioms are allowed by default. History records the scope. With strict checks, `FAIL_FAST=yes` stops before replay on unfinished proofs or definitions and retains the audit. Setting it to `no` allows replay before the final verdict.
+
+**Per-branch proof safeguards**
+
+1. Enter fully qualified main theorems and any definitions whose bodies matter, one per line (up to 32 of each). Before locking, an audit checks that these declarations exist with the expected kinds.
+2. Review the commit, statements and definitions in a passing history audit and select **Lock as baseline**. The registry volume keeps this snapshot across history cleanup. Unlock it in branch settings before replacing it. LeanHarbor compares structural kernel expressions for theorem types and selected definition types and bodies. Proof edits and binder renaming are fine. Equivalent reformulations can trigger changes, and indirectly referenced definitions are not automatically protected.
+3. Optionally enforce an allowlist on transitive axiom dependencies of main or all audited theorems. It starts with `propext`, `Classical.choice` and `Quot.sound`. An empty list permits none. You cannot allow `sorryAx`. Paths appear only when direct references establish them.
+4. Coverage defaults to reporting only. Require named modules or all in-scope sources to match compiled objects and audited modules unambiguously. The scan skips `.git`, `.lake` and the root `lakefile.lean`. Repository-relative patterns such as `Examples/**/*.lean` exclude sources without waiving required modules or axiom checks. Coverage does not measure kernel replay.
+
+Quick mode skips safeguards. Enforced audits clean project build outputs while retaining dependency caches, which can increase runtime. Violations stop before replay even outside strict mode, keep the report and skip automatic retries.
 
 **Queue** lets you move a job to the top, move it up or down, cancel one job or clear waiting jobs. An active cancellation takes effect on verifier acknowledgement and prevents automatic retry. Scheduling changes apply at sync and preserve active runs and manual requests. `QUEUE_POLICY=all` checks every commit by default. `latest` supersedes older waiting automatic jobs. `hybrid` builds older queued commits in quick mode and applies the branch mode to the tip. `manual` continues syncing and drops waiting automatic jobs.
 

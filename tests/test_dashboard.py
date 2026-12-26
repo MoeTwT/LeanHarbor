@@ -82,7 +82,7 @@ class TestDashboard(unittest.TestCase):
         self.request("check-updates", {}, code=401)
         self.login()
         with patch.object(dashboard, "MIRROR_ROOT", self.path.parent):
-            self.assertEqual(self.request("state")["about"]["version"], "0.6.1")
+            self.assertEqual(self.request("state")["about"]["version"], "0.6.2")
             self.request("check-updates", {}, code=403, csrf=False)
             self.request("check-updates", {}, code=202)
             self.assertTrue(self.request("state")["about"]["checking"])
@@ -284,6 +284,48 @@ class TestDashboard(unittest.TestCase):
         self.assertEqual(self.request("requests/" + ticket["request"])["state"], "CANCELLED")
         self.request("pause", entry)
         self.request("run", entry, code=400)
+
+    def test_branch_baseline_lifecycle(self):
+        self.enterContext(patch.dict(os.environ, JOURNAL_ROOT=str(self.path.parent)))
+        self.request("baseline", {}, code=401)
+        self.login()
+        self.request("baseline", {}, code=403, csrf=False)
+        self.request("add", dict(repo="Demo/Proofs", main_theorems="Demo.main",
+                                 protected_definitions="Demo.main"), code=400)
+        entry = self.request("add", dict(repo="Demo/Proofs", main_theorems="Demo.main",
+                                         proof_baseline={"sha": "fake"}))
+        self.assertIsNone(self.request("state")["projects"][0]["proof_baseline"])
+        worker = dashboard.from_project(dashboard.projects(self.path)[0])
+        journal, sha = worker.journal, "a"*40
+        audit = dict(ok=True, statements=[dict(name="Demo.main", kind="theorem",
+                                               type="True", fingerprint="b"*64)])
+        journal.publish(worker.ident, sha, "", [(sha, "Demo")]*2, [])
+        for state in ("FAIL", "PASS"):
+            rid, _, _ = journal.claim(worker, sha)
+            journal.finish(rid, state, 30, "", audit, "")
+            lock = dict(id=worker.ident, action="lock", run_id=rid)
+            if state == "FAIL":
+                self.request("baseline", lock, code=400)
+        original = journal.detail(rid)
+        for changes in (dict(branch="other"), dict(repo="Other/Proofs"),
+                        dict(options={"mode": "quick"}), dict(audit={"ok": True})):
+            with patch.object(dashboard.Journal, "detail", return_value=original | changes):
+                self.request("baseline", lock, code=400)
+        expected = dict(sha=sha, run_id=rid)
+        self.assertEqual(self.request("baseline", lock)["proof_baseline"], expected)
+        self.request("baseline", lock, code=400)
+        edit = entry | dict(repo=worker.repo)
+        self.request("edit", edit | dict(main_theorems="Demo.other"), code=400)
+        self.request("edit", edit | dict(branch="other"), code=400)
+        self.request("edit", edit | dict(proof_baseline=None))
+        token = self.request("history/preview", {"filters": {}})["token"]
+        self.request("history/clear", {"filters": {}, "token": token})
+        self.assertIsNone(journal.detail(rid))
+        self.assertEqual(self.request("state")["projects"][0]["proof_baseline"], expected)
+        self.assertEqual(dashboard.projects(self.path)[0]["proof_baseline"]["statements"],
+                         audit["statements"])
+        self.request("baseline", lock | dict(action="unlock", run_id="0"*32), code=400)
+        self.assertIsNone(self.request("baseline", lock | dict(action="unlock"))["proof_baseline"])
 
     def test_management(self):
         self.login()

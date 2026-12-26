@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from replay_stats import ReplayStats
+from theorem_lock import fingerprint_statements
 
 
 # Run with the project's toolchain. Keeping names in an input file avoids
@@ -32,7 +33,67 @@ def theoremProgress (done total unfinished start : Nat) : IO Unit := do
   let fraction := if pct % 100 < 10 then "0" ++ toString (pct % 100) else toString (pct % 100)
   auditLog s!"Theorems {done}/{total} ({pct / 100}.{fraction}%) | unfinished {unfinished} | elapsed {elapsed}s"
 
-def inspectModules (mods : Array Name) : CoreM Json := do
+-- A prefix encoding for closed kernel expressions. Ignore binder labels and
+-- metadata, preserve bound-variable indices and universe parameter positions.
+-- Pretty-printed notation is for reviewers only and never used for equality.
+abbrev KeyM := StateT String CoreM
+
+def emitKey (s : String) : KeyM Unit := do
+  modify (· ++ s)
+  if (← get).utf8ByteSize > 524288 then
+    throwError "protected declaration exceeds the structural size limit"
+
+def keyName : Name → KeyM Unit
+  | .anonymous => emitKey "_"
+  | .str n s => do emitKey "s"; keyName n; emitKey s!"{s.utf8ByteSize}:{s}"
+  | .num n i => do emitKey "n"; keyName n; emitKey s!"{i};"
+
+def keyLevel (params : List Name) : Level → KeyM Unit
+  | .zero => emitKey "z"
+  | .succ u => do emitKey "s"; keyLevel params u
+  | .max u v => do emitKey "m"; keyLevel params u; keyLevel params v
+  | .imax u v => do emitKey "i"; keyLevel params u; keyLevel params v
+  | .param n => do
+    let i := params.idxOf n
+    if i == params.length then throwError "unknown universe parameter"
+    emitKey s!"p{i};"
+  | .mvar _ => throwError "open universe in protected declaration"
+
+def keyExpr (params : List Name) : Expr → KeyM Unit
+  | .bvar i => emitKey s!"b{i};"
+  | .sort u => do emitKey "s"; keyLevel params u
+  | .const n us => do
+    emitKey s!"c{us.length};"; keyName n
+    for u in us do keyLevel params u
+  | .app f a => do emitKey "a"; keyExpr params f; keyExpr params a
+  | .lam _ t b bi => do emitKey s!"l{reprStr bi};"; keyExpr params t; keyExpr params b
+  | .forallE _ t b bi => do emitKey s!"f{reprStr bi};"; keyExpr params t; keyExpr params b
+  | .letE _ t v b _ => do emitKey "e"; keyExpr params t; keyExpr params v; keyExpr params b
+  | .lit (.natVal n) => emitKey s!"n{n};"
+  | .lit (.strVal s) => emitKey s!"t{s.utf8ByteSize}:{s}"
+  | .mdata _ e => keyExpr params e
+  | .proj n i e => do emitKey s!"p{i};"; keyName n; keyExpr params e
+  | .mvar _ | .fvar _ => throwError "open expression in protected declaration"
+
+def describeExpr (e : Expr) : CoreM String := do
+  let fmt ← Lean.Meta.MetaM.run' (Meta.ppExpr e)
+  let text := fmt.pretty
+  if text.utf8ByteSize > 16384 then
+    throwError "protected declaration exceeds the display size limit"
+  return text
+
+def statement (c : ConstantInfo) (kind : String) (value : Option Expr) : CoreM Json := do
+  let params := c.levelParams
+  let (_, typeKey) ← (keyExpr params c.type).run s!"u{params.length};"
+  let mut fields := [("name", toJson c.name.toString), ("kind", toJson kind),
+                     ("type", toJson (← describeExpr c.type)), ("type_key", toJson typeKey)]
+  if let some v := value then
+    let (_, valueKey) ← (keyExpr params v).run ""
+    fields := ("value", toJson (← describeExpr v)) :: ("value_key", toJson valueKey) :: fields
+  return Json.mkObj fields
+
+def inspectModules (mods : Array Name) (watch : Array String) : CoreM Json := do
+  let mut statements := #[]
   let env ← getEnv
   let mut thms : NameSet := {}
   let mut total := 0
@@ -42,6 +103,11 @@ def inspectModules (mods : Array Name) : CoreM Json := do
     let some idx := env.getModuleIdx? mod
       | throwError "missing module {mod}"
     for c in env.header.moduleData[idx.toNat]!.constants do
+      if !watch.isEmpty && watch.contains c.name.toString then
+        match c with
+        | .thmInfo _ => statements := statements.push (← statement c "theorem" none)
+        | .defnInfo d => statements := statements.push (← statement c "definition" (some d.value))
+        | _ => pure ()
       if c matches .thmInfo _ then
         thms := thms.insert c.name
         total := total + 1
@@ -59,11 +125,14 @@ def inspectModules (mods : Array Name) : CoreM Json := do
     for c in env.header.moduleData[idx.toNat]!.constants do
       if c matches .thmInfo _ then
         let ax ← collectAxioms c.name
-        let deps := c.getUsedConstantsAsSet.toList.filter (fun d => thms.contains d)
+        let used := c.getUsedConstantsAsSet.toList
+        let deps := used.filter (fun d => thms.contains d)
+        let direct := used.filter (fun d => ax.contains d)
         rows := rows.push (Json.mkObj [
           ("name", toJson c.name.toString), ("module", toJson mod.toString),
           ("dependencies", toJson (deps.map Name.toString)),
           ("axioms", toJson (ax.map Name.toString)),
+          ("direct_axioms", toJson (direct.map Name.toString)),
           ("unfinished", toJson (ax.contains `sorryAx))])
         if ax.contains `sorryAx then
           unfinished := unfinished + 1
@@ -72,6 +141,7 @@ def inspectModules (mods : Array Name) : CoreM Json := do
   auditLog s!"Writing report | theorems {rows.size} | unfinished {unfinished} | unfinished definitions {holes.size}"
   return Json.mkObj [
     ("theorems", toJson rows),
+    ("statements", toJson statements),
     ("declared_axioms", toJson declared),
     ("unfinished_definitions", toJson holes)]
 
@@ -83,7 +153,9 @@ def main (args : List String) : IO Unit := do
   auditLog s!"Loading {mods.size} Lean modules"
   let env ← importModules (mods.map fun mod => { module := mod }) {}
   auditLog "Modules loaded. Scanning declarations"
-  let (report, _) ← (inspectModules mods).toIO
+  let watchPath : System.FilePath := input ++ ".watch"
+  let watch ← if ← watchPath.pathExists then IO.FS.lines watchPath else pure #[]
+  let (report, _) ← (inspectModules mods watch).toIO
     { fileName := input, fileMap := default } { env }
   let available ← (root / "bin" / "leanchecker").pathExists
   IO.FS.writeFile output (Json.mkObj [
@@ -125,7 +197,7 @@ class Cancelled(Exception):
     report = None
 
 
-def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False) -> dict:
+def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=None, policy_check=None) -> dict:
     """Call check(*argv) in work, using the same timeout and logs as the build."""
     if mode not in ("yes", "no", "auto"):
         raise ValueError("Expected leanchecker mode auto, yes or no")
@@ -135,6 +207,8 @@ def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False) -> dict
                   leanchecker="disabled" if mode == "no" else "not_run",
                   ok=False, errors=[])
     if not modules:
+        if policy_check:
+            report["policy"] = policy_check(report)
         report["errors"].append("No compiled project modules with matching Lean sources found")
         return report
     try:
@@ -142,15 +216,22 @@ def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False) -> dict
             helper = Path(tmp) / "Inspect.lean"
             source, result = Path(tmp) / "modules", Path(tmp) / "report.json"
             helper.write_text(_INSPECTOR)
+            if watch:
+                names = [*watch.get("theorems", []), *watch.get("definitions", [])]
+                source.with_suffix(".watch").write_text("\n".join(names))
             source.write_text("\n".join(modules) + "\n")
             check("lake", "env", "lean", "--run", str(helper), str(source), str(result))
             data = json.loads(result.read_text())
         report.update(data["declarations"])
+        report["statements"] = fingerprint_statements(report.get("statements", []))
         rows = report["theorems"]
         report["theorem_count"] = len(rows)
         report["unfinished_count"] = sum(t["unfinished"] for t in rows)
         report["axioms"] = sorted({a for t in rows for a in t["axioms"]})
-        if fail_fast and (report["unfinished_count"] or report["unfinished_definitions"]):
+        if policy_check:
+            report["policy"] = policy_check(report)
+        if (report.get("policy", {}).get("violations") or
+                (fail_fast and (report["unfinished_count"] or report["unfinished_definitions"]))):
             # Keep the complete declaration report even when replay is skipped.
             report["stopped_early"] = True
             return report

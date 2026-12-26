@@ -9,6 +9,44 @@ import time
 
 import dashboard as web
 import harbor
+import proof_guard
+from theorem_lock import fingerprint_statements
+
+
+def proof_runs(worker, work):
+    """Two historical runs, with a different statement and new axiom in the second."""
+    objects = work / ".lake/build/lib/lean"
+    objects.mkdir(parents=True)
+    (work / "Arithmetic.lean").touch()
+    (objects / "Arithmetic.olean").touch()
+    baseline = None
+    for changed in (False, True):
+        sha = ("2" if changed else "1") * 40
+        title = "Change the bound" if changed else "Establish the bound"
+        worker.journal.publish(worker.ident, sha, worker.request, [(sha, title)], [])
+        run, _, _ = worker.journal.claim(worker, sha)
+        worker.journal.stage(run, "audit")
+        if changed:
+            (work / "Extra.lean").touch()
+        goal = "∀ n : ℕ, n ≤ n + " + ("2" if changed else "1")
+        name = "Arithmetic.bound"
+        statements = fingerprint_statements([
+            dict(name=name, kind="theorem", type=goal, type_key=goal),
+            dict(name="Arithmetic.next", kind="definition", type="ℕ → ℕ", type_key="Nat → Nat",
+                 value="fun n => n + 1", value_key="Nat.succ"),
+        ])
+        axioms = ["Arithmetic.assumeBound"] if changed else []
+        theorem = dict(name=name, module="Arithmetic", dependencies=[], direct_axioms=axioms,
+                       axioms=axioms, unfinished=False)
+        report = dict(statements=statements, modules=["Arithmetic"], theorems=[theorem],
+                      theorem_count=1, unfinished_count=0, axioms=axioms, declared_axioms=axioms,
+                      stopped_early=changed, leanchecker="not_run" if changed else "passed")
+        report["policy"] = proof_guard.evaluate(work, report, worker.proof_settings, baseline)
+        report["ok"] = not report["policy"]["violations"]
+        assert report["ok"] != changed
+        failure = dict(kind="policy", stage="audit") if changed else None
+        worker.journal.finish(run, "FAIL" if changed else "PASS", 5200, "", report, "", failure=failure)
+        baseline = dict(sha=sha, run_id=run, statements=statements)
 
 
 def main():
@@ -33,8 +71,11 @@ def main():
         worker.replay_status = None
         worker.stage("build")
         # A separate branch provides a completed failure while the queue remains live.
-        web.update("add", dict(repo="Example/Arithmetic"))
+        web.update("add", dict(repo="Example/Arithmetic", main_theorems="Arithmetic.bound",
+                               protected_definitions="Arithmetic.next", axiom_policy="main",
+                               coverage_policy="all", required_modules="Arithmetic"))
         failed = web.from_project(web.projects(web.REGISTRY)[1])
+        proof_runs(failed, root / "arithmetic")
         failed.source = root / "other.json"
         web.from_project = lambda project: failed if project["repo"] == failed.repo else worker
         commit = "1742a8be" + "1"*32

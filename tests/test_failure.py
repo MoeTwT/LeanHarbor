@@ -89,7 +89,7 @@ class FailureIntegration(unittest.TestCase):
             if cmd[:3] == ("lake", "env", "lean"):
                 Path(cmd[-1]).write_text(json.dumps(dict(
                     checker_available=True,
-                    declarations=dict(theorems=[dict(unfinished=unfinished, axioms=[])]))))
+                    declarations=dict(theorems=[dict(name="Demo.test", unfinished=unfinished, axioms=[])]))))
 
         with patch("harbor.run", side_effect=fake):
             self.assertTrue(w.verify_once())

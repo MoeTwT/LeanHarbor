@@ -23,6 +23,7 @@ import audit
 import checks
 import credentials
 import failure
+import proof_guard
 import versions
 from replay_stats import container_memory
 from journal import Journal
@@ -264,6 +265,8 @@ class Harbor:
         if self.version_policy not in ("pinned", "stable", "preview"):
             raise ValueError("Expected VERSION_POLICY=pinned|stable|preview")
 
+        self.proof_settings = proof_guard.settings({})
+        self.proof_baseline = None
         self.job_options = self.resolve_options()
 
     def work_path(self, root, targets):
@@ -404,6 +407,12 @@ class Harbor:
             raise RuntimeError("Wrong commit fetched from mirror")
         git("checkout", "--quiet", "--detach", "--force", sha, cwd=self.work)
         git("clean", "-ffdxq", "-e", "/.lake/", cwd=self.work)
+        if self.job_options["mode"] != "quick" and proof_guard.enforced(self.proof_settings):
+            # An old .olean can otherwise hide a source file dropped from the import graph.
+            # Only clean generated project outputs, preserving dependency caches.
+            git("clean", "-ffdxq", "--", ".lake/build", cwd=self.work)
+            if any((self.work / ".lake/build").rglob("*.olean")):
+                raise RuntimeError("Protected audits require a clean build without tracked .olean files")
         if not (self.work / "lean-toolchain").is_file():
             raise RuntimeError("Missing lean-toolchain at repository root")
         if not any((self.work / f"lakefile.{ext}").is_file() for ext in ("toml", "lean")):
@@ -618,8 +627,18 @@ class Harbor:
             return
         self.stage("audit")
         self.append("\n[Audit] Looking for compiled project modules\n")
+
+        def evaluate_policy(report):
+            self.check_cancelled()
+            policy = proof_guard.evaluate(self.work, report, self.proof_settings, self.proof_baseline)
+            coverage = policy["coverage"]
+            self.append(f"[Audit] Coverage: {coverage['audited_count']}/{coverage['source_count']} sources"
+                        f" | proof policy violations: {len(policy['violations'])}\n")
+            return policy
+
         try:
-            self.audit = audit.run_audit(self.work, check, checker, fail_fast=strict and options["fail_fast"])
+            self.audit = audit.run_audit(self.work, check, checker, fail_fast=strict and options["fail_fast"],
+                                         watch=proof_guard.watch(self.proof_settings), policy_check=evaluate_policy)
         except audit.Cancelled as exc:
             if exc.report is not None:
                 self.audit = exc.report
@@ -645,6 +664,11 @@ class Harbor:
             report["checks"] = [dict(command=shlex.join(argv), state="SKIP") for argv in self.checks]
         self.append(f"Audit: {report['theorem_count']} theorems, {report['unfinished_count']} "
                     f"unfinished, leanchecker={report['leanchecker']}\n")
+        violations = report.get("policy", {}).get("violations", [])
+        if violations:
+            self.stage("audit")
+            self.failure = dict(kind="policy", stage="audit", count=len(violations))
+            raise RuntimeError("Proof policy: " + "; ".join(violations[:8]))
         if report["errors"]:
             if self.replay_status == "unavailable" and checker == "yes":
                 self.stage("replay")
@@ -835,6 +859,8 @@ def from_project(project):
     if project.get("leanchecker", "inherit") != "inherit":
         env["LEANCHECKER"] = project["leanchecker"]
     worker = Harbor(env)
+    worker.proof_settings = proof_guard.settings(project)
+    worker.proof_baseline = project.get("proof_baseline")
     worker.credential_key = project.get("_credential", "")
     worker.no_legacy = project.get("no_legacy", False)
     return worker
