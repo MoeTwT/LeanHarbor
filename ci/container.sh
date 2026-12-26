@@ -30,6 +30,11 @@ for i in range(30):
             raise
         time.sleep(.3)
 assert state["about"]["version"] == sys.argv[1]
+assert state["projects"][0]["checkpoint_mode"] == "off"
+assert state["projects"][0]["schedule"]["allowed"]
+from zoneinfo import ZoneInfo
+assert ZoneInfo("Asia/Taipei")
+assert b"resourceSettings" in get("/")
 assert b'queueDialog' in get("/")
 assert b'runMode' in get("/ui.js")
 assert json.loads(get("/api/queue?id=" + state["projects"][0]["id"])) == {"jobs": []}

@@ -24,6 +24,15 @@ languageButton.onclick = () => {
 };
 
 const labels = {
+  '调度与检查点':'Scheduling and checkpoints', '阶段耗时与检查点':'Stage times and checkpoints',
+  '调度时区':'Time zone', '允许开始时间':'Start window opens', '截止时间（不含）':'Closes (exclusive)',
+  '可跨午夜。两项留空表示全天。时段和资源条件只限制新任务启动，不中断运行中的验证。':'The window can cross midnight. Leave both times blank for all day. These limits delay new starts without interrupting active runs.',
+  '主机 CPU 使用率上限（%）':'Max host CPU usage (%)','主机可用内存下限（MiB）':'Min available host RAM (MiB)', '不限':'No limit',
+  '白天为 08:00 至 20:00，其余为夜间。按启动时段选择线程数，留空沿用原设置。':'Day runs start from 08:00 to before 20:00. Other starts use night settings. Leave thread counts blank to inherit.',
+  '白天构建线程数':'Day build threads', '白天复检线程数':'Day replay threads',
+  '夜间构建线程数':'Night build threads', '夜间复检线程数':'Night replay threads',
+  '检查点复用':'Checkpoint reuse', '复用已完成的阶段':'Reuse completed stages',
+  '仅复用同一提交下匹配的完整声明检查或内核复检结果。中途打断的复检会从头开始。论文级验证始终重新检查。':'Only matching, completed declaration checks or kernel replays for the same commit can be reused. Interrupted replays restart from the beginning. Paper runs always check afresh.',
   '重试':'Retry',
   '比较记录':'Compare runs','重选基准':'Change base','退出比较':'Exit comparison','证明变化':'Proof changes',
   '关闭比较':'Close comparison','交换比较方向':'Swap runs','搜索定理、模块或命题':'Search theorems, modules or types',
@@ -149,6 +158,10 @@ const errorsEn = {
   '附加检查补全解释器后超过 8192 字符':'Custom checks exceed 8192 characters after adding interpreters.'
 };
 const errorsZh = {
+  'Invalid schedule timezone':'调度时区无效，请填写 UTC 或 Asia/Taipei 等时区名称。',
+  'Invalid schedule setting':'调度设置无效。',
+  'Expected checkpoint_mode off or reuse':'请选择有效的检查点复用方式。',
+  'Enter two different schedule times in HH:MM format':'请填写两个不同的时间，或将两项都留空。',
   'Protected declaration missing or invalid baseline':'受保护声明缺失或基准无效。',
   'Invalid baseline request':'基准请求无效。',
   'Use repository-relative exclusion patterns':'排除路径须相对于仓库根目录。',

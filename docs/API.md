@@ -1,4 +1,4 @@
-# LeanHarbor v0.7.1 HTTP API
+# LeanHarbor v0.8.0 HTTP API
 
 Set a random `API_TOKEN` in the NAS project and recreate the web container. Use a dedicated secret of at least 32 printable ASCII characters. Send it in the `Authorization: Bearer <token>` header over HTTPS. Use JSON for POST requests. Omitting the token leaves machine access disabled. Do not use a GitHub token. The [Codex client](CODEX.md) handles authentication and SHA validation.
 
@@ -116,3 +116,11 @@ For a running check, use `projects[].result.audit_progress` from `/api/state` or
 ## History cleanup
 
 Dashboard sessions can preview all completed records matching the current filters across all pages. A confirmation token is bound to the session, filters and exact set of completed runs. The action removes historical logs, reports, resource settings and dependency snapshots for those attempts. Running and queued jobs, retry scheduling, branch settings, the latest workspace status and logs, and build caches are preserved. SQLite can reuse freed space internally. API tokens cannot clear history.
+
+## Scheduling and checkpoints
+
+In 0.8.0, branch settings accept string values. Use `schedule_timezone` (IANA, default `UTC`), paired `schedule_start` and `schedule_end` (HH:MM, start inclusive, end exclusive, overnight supported), `max_cpu_percent` (1–100), `min_memory_mib` (1–1048576) and `day_build_threads`, `day_replay_threads`, `night_build_threads`, `night_replay_threads` (1–64). Blank thresholds disable their gates. Day is [08:00, 20:00) local time. A blank thread setting inherits the regular limit. These controls govern new starts only. State includes a current `schedule` with `allowed`, `reason`, local time and overrides. A recent verifier wait decision takes priority over the web estimate for pending jobs.
+
+Set `checkpoint_mode` to `off` (default) or `reuse`. Reuse requires the same branch, commit, application version, modules, toolchain and search paths, Lean sources and artifacts including dependencies, options, limits, checks and proof settings. Unsupported paths, unreadable inputs and corrupt records fall back to fresh verification. Reuse never infers progress from module announcements.
+
+Read `result.execution` in state or `execution` on a history row or report. Older records may have null execution. The admission snapshot is in `schedule`. Durations in `stage_seconds` cover recorded work in this attempt, including lookup cost. `checkpoints` lists written phases and `reused` lists reused phases. `resumed_from` identifies the original declaration run and `replay_from` the original successful replay. `recovered_from` identifies an interrupted automatic attempt. Source runs can expire independently. A saved stage alone never certifies the entire run.

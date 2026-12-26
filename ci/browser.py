@@ -26,7 +26,11 @@ def proof_runs(worker, work):
         title = "Change the bound" if changed else "Establish the bound"
         worker.journal.publish(worker.ident, sha, worker.request, [(sha, title)], [])
         run, _, _ = worker.journal.claim(worker, sha)
-        worker.journal.stage(run, "audit")
+        worker.journal.stage(run, "audit", dict(
+            checkpoint_mode="reuse", resumed_from="abc12345" + "0"*24,
+            reused=["audit"], checkpoints=[] if changed else ["replay"],
+            stage_seconds=dict(checkout=.3, toolchain=.2, build=7.5 if changed else 2.4, audit=.1),
+            schedule=dict(local_time="22:15", timezone="Asia/Taipei", period="night")))
         if changed:
             (work / "Extra.lean").touch()
         goal = "∀ n : ℕ, n ≤ n + " + ("2" if changed else "1")
@@ -95,6 +99,8 @@ def main():
         worker.run_id, worker.last, worker.attempts = worker.journal.claim(worker, sha)
         worker.started = int(time.time())
         worker.replay_status = None
+        worker.execution = dict(checkpoint_mode="reuse", recovered_from="1234abcd" + "0"*24,
+                                reused=[], checkpoints=["audit"], stage_seconds=dict(build=3.1, audit=1.2))
         worker.stage("replay")
         worker.progress("replay", audit_progress=dict(phase="replay", updated=worker.started,
                         elapsed=5, replay=dict(memory_bytes=round(9.9*2**30),

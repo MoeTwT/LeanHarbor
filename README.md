@@ -1,12 +1,20 @@
 # LeanHarbor
 
-[Version 0.7.1](CHANGELOG.md)
+[Version 0.8.0](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
 LeanHarbor monitors trusted GitHub repositories and verifies their latest Lean 4 commits on your x86-64 Linux machine or NAS. Manage branches, trigger checks and follow Lake output in an English or Simplified Chinese dashboard. No GitHub Actions runner, webhook or public port is required.
 
 The dashboard follows your browser language. Use the language button in the header to save your choice. During setup it shows the Lean toolchain download size and Mathlib cache file counts when available. If the total is unknown, the progress bar stays indeterminate.
+
+### Running long checks on a NAS
+
+In branch settings, open **Scheduling and checkpoints**. Set an IANA time zone and a start window, for example `Asia/Taipei` and 22:00–07:00. Leave both times blank for all-day admission. CPU and available memory thresholds apply to the host. Jobs wait if a required reading is unavailable. Manual requests and upgrade trials observe these gates too. Fetching continues and running jobs finish under their existing limits. Daytime runs start between 08:00 inclusive and 20:00 exclusive. Blank thread counts inherit the regular settings.
+
+Checkpoint reuse is off by default. With reuse enabled, the verifier still checks out and builds the commit, hashes inputs, reevaluates proof policy and runs configured strict and custom checks. It can reuse a complete clean scan and, independently after that scan, a successful replay. Partial replay starts over. Paper mode and upgrade trials run fresh. Quick mode only builds. Hashing a large toolchain and dependencies adds disk reads.
+
+Each branch retains one local record under `/data/.leanharbor-checkpoints` in the work volume, separate from history. Use only trusted repositories. Clearing history does not erase this record. See [execution metadata](docs/API.md#scheduling-and-checkpoints) for provenance and invalidation rules.
 
 ![Example of toolchain download progress](docs/download-en.png)
 

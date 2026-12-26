@@ -21,6 +21,7 @@ import credentials
 import failure
 import proof_guard
 import proof_diff
+import scheduling
 import theorem_browser
 import versions
 from harbor import record, valid_duration, LIMIT_RANGES, MIRROR_ROOT, REGISTRY, from_project, projects, read, update_pending
@@ -51,6 +52,7 @@ def normalize(data):
 
     project = dict(repo=field("repo"), branch=field("branch", "main"),
                    version_policy=field("version_policy", "pinned"),
+                   checkpoint_mode=field("checkpoint_mode", "off", 8),
                    leanchecker=field("leanchecker", "inherit"),
                    checks=checks.normalize(data.get("checks", "")),
                    targets=field("targets", os.getenv("TARGETS", ""), 512),
@@ -58,6 +60,9 @@ def normalize(data):
                    mathlib_cache=field("mathlib_cache", os.getenv("MATHLIB_CACHE", "auto")),
                    poll_seconds=field("poll_seconds", os.getenv("POLL_SECONDS", "300"), 6),
                    request=secrets.token_hex(10), paused=False)
+    if project["checkpoint_mode"] not in ("off", "reuse"):
+        raise ValueError("Invalid checkpoint mode")
+    project.update(scheduling.normalize(data))
     project.update(proof_guard.settings(data))
     project.update({key: field(key, value, 16) for key, value in run_defaults().items()})
     project.update({key: field(key, "", 6) for key in LIMIT_RANGES})
@@ -97,6 +102,8 @@ def update(action, data):
         elif action == "edit":
             # Clients predating the new settings must not silently disable checks.
             data = {**proof_guard.settings(entry),
+                    **{key: entry.get(key, default) for key, default in scheduling.DEFAULTS.items()},
+                    "checkpoint_mode": entry.get("checkpoint_mode", "off"),
                     **{key: entry.get(key, "") for key in LIMIT_RANGES},
                     **{key: entry.get(key, value) for key, value in run_defaults().items()},
                     "version_policy": entry.get("version_policy", "pinned"),
@@ -109,7 +116,9 @@ def update(action, data):
             # Tuning the next run must not enqueue a duplicate of the current tip.
             if (not data.get("github_token") and not data.get("clear_token")
                     and all(updated[k] == entry.get(k, data.get(k)) for k in updated
-                            if k not in LIMIT_RANGES and k not in ("request", "paused", "version_policy", "queue_policy", "fail_fast", "verify_mode"))):
+                            if k not in LIMIT_RANGES and k not in scheduling.DEFAULTS
+                            and k not in ("request", "paused", "version_policy", "queue_policy",
+                                          "fail_fast", "verify_mode", "checkpoint_mode"))):
                 updated["request"] = entry.get("request", "")
             entry.update(updated, paused=entry["paused"])
         elif action == "run":
@@ -370,6 +379,8 @@ def report(run_id):
                 items = merge_diagnostics(log, prior, worker.work)
                 result["diagnostics"] = source_links(items, result["repo"], result["sha"])
                 if live.get("state") == "RUNNING" and live.get("stage") == result["stage"]:
+                    if live.get("execution") is not None:
+                        result["execution"] = live["execution"]
                     result["audit_progress"] = live.get("audit_progress")
                     result["replay_status"] = live.get("replay_status")
                     live_memory(result, verifier_memory())
@@ -432,7 +443,16 @@ def dashboard(selected):
         live_memory(result["result"], memory)
         if project.get("paused"):
             result["state"] = "PAUSED"
-        row = run_defaults() | project | result | proof_guard.settings(project)
+        row = run_defaults() | scheduling.DEFAULTS | project | result | proof_guard.settings(project)
+        row.setdefault("checkpoint_mode", "off")
+        row["schedule"] = scheduling.decide(project)
+        if result["state"] == "PENDING":
+            wait = read(worker.result.with_suffix(".schedule.json"))
+            if (isinstance(wait, dict) and wait.get("state") == "WAITING"
+                    and wait.get("settings") == worker.schedule_settings
+                    and type(wait.get("timestamp")) is int and 0 <= time.time() - wait["timestamp"] <= 9
+                    and isinstance(wait.get("decision"), dict)):
+                row["schedule"] = wait["decision"]
         row["proof_baseline"] = proof_guard.metadata(project.get("proof_baseline"))
         row["verifier_memory"] = memory
         row.setdefault("leanchecker", "inherit")

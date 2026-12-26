@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS run_limits (run_id TEXT PRIMARY KEY, settings TEXT NO
 CREATE TABLE IF NOT EXISTS run_dependencies (run_id TEXT PRIMARY KEY, snapshot TEXT NOT NULL);
 """
 FIELDS = ("id,repo,branch,sha,subject,request,attempt,state,started,finished,"
-          "duration_ms,stage,summary,options,failure,log_truncated")
+          "duration_ms,stage,summary,options,failure,log_truncated,execution")
 # Manual requests normally precede automatic commits. Explicit moves transfer
 # ordering keys rather than changing seq (which is also a sync ticket ID).
 # Shift positive SQLite rowids into the nonpositive range for manual tickets.
@@ -65,6 +65,7 @@ def source_links(items, repo, sha):
 
 def timed(row):
     result = dict(row)
+    result["execution"] = json.loads(result["execution"] or "null")
     result["options"] = json.loads(result["options"]) if result["options"] else None
     result["failure"] = json.loads(result["failure"]) if result["failure"] else None
     result["log_truncated"] = bool(result["log_truncated"])
@@ -83,20 +84,20 @@ class Journal:
         conn = sqlite3.connect(self.path, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 5:
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 6:
                 # Web, sync and verify may start simultaneously. Serialize DDL and
                 # inspect columns inside the lock, including restored v1 journals.
                 conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
                 for table, additions in (
                     ("jobs", {"options": "TEXT", "position": "INTEGER",
                               "cancel_requested": "INTEGER NOT NULL DEFAULT 0"}),
-                    ("runs", {"options": "TEXT", "failure": "TEXT", "log_truncated": "INTEGER DEFAULT 0"}),
+                    ("runs", {"execution": "TEXT", "options": "TEXT", "failure": "TEXT", "log_truncated": "INTEGER DEFAULT 0"}),
                 ):
                     columns = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
                     for name, spec in additions.items():
                         if name not in columns:
                             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {spec}")
-                conn.execute("PRAGMA user_version=5")
+                conn.execute("PRAGMA user_version=6")
                 conn.commit()
             if write:
                 conn.execute("BEGIN IMMEDIATE")
@@ -297,6 +298,10 @@ class Journal:
             options = json.loads(job["options"] or "{}")
             worker.job_options = (worker.resolve_options(options) if hasattr(worker, "resolve_options")
                                   else DEFAULT_OPTIONS | options)
+            worker.recovered_from = None
+            if job["run_id"] and db.execute(
+                    "SELECT 1 FROM runs WHERE id=? AND state='INTERRUPTED'", (job["run_id"],)).fetchone():
+                worker.recovered_from = job["run_id"]
             run_id = secrets.token_hex(16)
             db.execute("""UPDATE jobs SET state='RUNNING',attempt=attempt+1,run_id=? WHERE seq=?""",
                        (run_id, job["seq"]))
@@ -315,9 +320,10 @@ class Journal:
         with self.db(True) as db:
             db.execute("UPDATE run_limits SET settings=? WHERE run_id=?", (json.dumps(limits), run_id))
 
-    def stage(self, run_id, stage):
+    def stage(self, run_id, stage, execution=None):
         with self.db(True) as db:
-            db.execute("UPDATE runs SET stage=? WHERE id=?", (stage, run_id))
+            db.execute("UPDATE runs SET stage=?,execution=COALESCE(?,execution) WHERE id=?",
+                       (stage, json.dumps(execution) if execution is not None else None, run_id))
 
     def rotate_log(self, run_id, first_error):
         # Persist before discarding bytes, so verifier recovery retains the first error too.

@@ -456,6 +456,53 @@ $('timeForm').onsubmit=async e=>{
   } catch(err) { $('timeError').textContent=err.message; }
   finally { $('applyTime').disabled=false; }
 };
+function renderSchedule(p,pending) {
+  const box=$('scheduleWait'), d=p.schedule;
+  box.hidden=!pending || p.paused || p.state==='RUNNING' || d?.allowed!==false;
+  if(box.hidden) return;
+  const reason={
+    window:tr('等待启动时段','Waiting for start window')+' '+p.schedule_start+'–'+p.schedule_end,
+    cpu:tr('等待主机 CPU 使用率降至 ','Waiting for host CPU usage ≤ ')+p.max_cpu_percent+'%',
+    memory:tr('等待主机可用内存达到 ','Waiting for available host RAM ≥ ')+p.min_memory_mib+' MiB',
+    cpu_unknown:tr('等待主机 CPU 采样','Awaiting a host CPU sample'),
+    memory_unknown:tr('等待主机可用内存采样','Awaiting a host memory sample'),
+    invalid:tr('请检查调度设置','Check scheduling settings')
+  };
+  box.textContent=[reason[d.reason]||tr('等待调度','Waiting to start'), d.timezone, d.local_time].filter(Boolean).join(' · ');
+}
+
+function renderExecution(box,run) {
+  const x=run?.execution;
+  box.hidden=!x;
+  if(!x) { box.open=false; return; }
+  if(box.dataset.runId!==(run.run_id||run.id)) box.open=false;
+  box.dataset.runId=run.run_id||run.id;
+  const reused=x.reused||[], saved=x.checkpoints||[], times=x.stage_seconds||{};
+  const source=id=>id?' <code title="'+esc(id)+'">'+esc(short(id))+'</code>':'';
+  const label=k=>stages.find(([id])=>id===k)?.[1]||(checkProgress(k)?tr('自定义验证 ','Custom checks ')+checkProgress(k):k);
+  const info=[];
+  if(x.recovered_from) info.push(tr('恢复中断的任务','Recovered run')+source(x.recovered_from));
+  if(x.schedule?.local_time) info.push(esc(x.schedule.timezone)+' '+esc(x.schedule.local_time)+' · '+
+    (x.schedule.period==='day'?tr('白天','Day'):tr('夜间','Night')));
+  const keys=[...new Set([...Object.keys(times),...reused,...saved])];
+  const total=Object.values(times).reduce((sum,t)=>sum+t,0);
+  const rows=keys.map(k=>{
+    const sec=times[k], reusedStage=reused.includes(k);
+    let note='';
+    if(reusedStage) note=tr('已复用','Reused')+source(k==='replay'?x.replay_from:x.resumed_from);
+    else if(saved.includes(k)) note=tr('检查点已保存','Checkpoint saved');
+    const bar=total && sec>0?Math.min(100,100*sec/total):0;
+    return '<div class="stageTime"><span>'+esc(label(k))+'</span><meter aria-hidden="true" class="timeTrack" max="100" value="'+bar+'"></meter>'+
+      '<b>'+(Number.isFinite(sec)?duration(Math.round(sec*1000)):'—')+'</b>'+
+      (note?'<small>'+note+'</small>':'')+'</div>';
+  }).join('');
+  const summary=box.querySelector('summary');
+  summary.textContent=tr('阶段耗时与检查点','Stage times and checkpoints')+
+    (reused.length?' · '+tr('已复用 ','Reused ')+reused.map(label).join(' / '):'');
+  const html=(info.length?'<p>'+info.join(' · ')+'</p>':'')+rows;
+  const body=box.querySelector('div');
+  if(body._html!==html) { body.innerHTML=html; body._html=html; }
+}
 function renderDetail(p,data) {
   const r=p.result, s=p.source;
   $('info').innerHTML='<h2>'+esc(p.repo)+'</h2>'+badge(p);
@@ -482,6 +529,8 @@ function renderDetail(p,data) {
   renderAuditProgress($('auditProgress'),r,data.now);
   if(p.state!=='RUNNING') $('auditProgress').hidden=true;
   const pending = Math.max(0, (p.pending || 0) - (p.state==='RUNNING' ? 1 : 0));
+  renderSchedule(p,pending);
+  renderExecution($('liveExecution'),relevant?r:null);
   $('queue').hidden=!pending&&!behind;
   const previousLabel=p.state==='RUNNING'?tr('正在验证 ','Verifying '):tr('当前日志对应 ','Logs for ');
   $('queue').textContent=[behind?previousLabel+short(r.sha)+tr('，分支最新提交 ',', latest commit ')+short(s.sha):'',pending?pending+tr(' 个提交等待验证',pending===1?' commit queued':' commits queued'):''].filter(Boolean).join(' · ');
@@ -621,6 +670,18 @@ $('editor').onclose=()=>{
   importing++;
   $('settings').reset();
 };
+const zones=new Set(['UTC',Intl.DateTimeFormat().resolvedOptions().timeZone,...(Intl.supportedValuesOf?.('timeZone')||[])]);
+for(const zone of zones) if(zone) $('timezones').append(new Option(zone,zone));
+function updateResourceState() {
+  const fields=$('resourceSettings').querySelectorAll('input,select');
+  const custom=Array.from(fields).some(el=>el.value!==({schedule_timezone:'UTC',checkpoint_mode:'off'}[el.name]||''));
+  $('resourceState').textContent=custom?tr('已自定义','Custom'):tr('默认设置','Defaults');
+  const a=$('scheduleStart').value,b=$('scheduleEnd').value;
+  $('scheduleEnd').setCustomValidity((a||b)&&(!a||!b||a===b)
+    ?tr('请填写两个不同的时间，或将两项都留空。','Enter two different times or leave both blank.'):'');
+}
+$('resourceSettings').oninput=updateResourceState;
+$('resourceSettings').addEventListener('invalid',()=>{ $('resourceSettings').open=true; },true);
 function updateLimitState() {
   const custom=Array.from($('limits').querySelectorAll('input')).some(el=>el.value!=='');
   $('limitState').textContent=custom?tr('已自定义','Custom'):tr('默认设置','Defaults');
@@ -700,6 +761,9 @@ function editor(p) {
   showPolicy();
   $('unsafeToken').hidden=safeTransport;
   $('credentials').open=false;
+  $('scheduleTimezone').value=p?.schedule_timezone||'UTC';
+  $('checkpointMode').value=p?.checkpoint_mode||'off';
+  $('resourceSettings').open=false; updateResourceState();
   $('limits').open=false; updateLimitState();
   $('extraChecks').open=!!p?.checks;
   credentialStatus(); checkCount();
@@ -708,7 +772,7 @@ function editor(p) {
 }
 $('settings').onsubmit=async e=>{
   e.preventDefault(); const data=Object.fromEntries(new FormData(e.target));
-  for(const el of $('limits').querySelectorAll('input')) if(el.value!=='') data[el.name]=String(el.valueAsNumber);
+  for(const el of document.querySelectorAll('#limits input,#resourceSettings input[type=number]')) if(el.value!=='') data[el.name]=String(el.valueAsNumber);
   data.repo=repoName(data.repo);
   data.clear_token=$('clearToken').checked;
   const token=$('githubToken').value.trim();
@@ -1823,6 +1887,7 @@ function renderRun(run) {
   $('exportReport').disabled=!!exporting;
   $('runBody').hidden=false;
   historicalLog();
+  renderExecution($('runExecution'),run);
   renderDependencies($('runDependencies'),run);
   renderDiagnostics(run);
   renderAuditProgress($('runAuditProgress'),run,run.now);

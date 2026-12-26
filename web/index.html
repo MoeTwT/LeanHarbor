@@ -28,7 +28,7 @@
 </div></header>
 <section id="login" hidden>
  <img src="/harbor.svg" alt="" width="640" height="330">
- <form id="signin"><h1>登录 LeanHarbor <small>v0.7.1</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
+ <form id="signin"><h1>登录 LeanHarbor <small>v0.8.0</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
  <label>管理密码<input name="password" required type="password" placeholder="输入管理密码" autocomplete="current-password"></label>
  <div class="error" role="alert" id="loginError"></div>
  <button class="primary" data-icon="arrow">进入工作台</button></form>
@@ -52,6 +52,8 @@
    <div id="meta"></div>
    <button id="versionLink"><span data-icon="about">版本与依赖</span><span id="trialStatus"></span></button>
    <div id="queue" hidden></div>
+   <div id="scheduleWait" hidden></div>
+   <details id="liveExecution" class="dependencies" hidden><summary>阶段耗时与检查点</summary><div></div></details>
    <div id="stages"></div>
    <div id="liveTime" hidden><span id="timeLeft" role="status"></span><button id="adjustTime" class="outline" data-icon="clock">调整本次时限</button></div>
    <div id="auditProgress" class="auditProgress" hidden></div>
@@ -220,6 +222,7 @@
   </div>
   <div id="runMeta"></div>
   <div id="runFailure" class="failurePanel" hidden></div>
+  <details id="runExecution" class="dependencies" hidden><summary>阶段耗时与检查点</summary><div></div></details>
   <details id="runDependencies" class="dependencies" hidden><summary>依赖清单</summary><div></div></details>
   <div id="runAuditProgress" class="auditProgress" hidden></div>
   <div class="tabBar">
@@ -331,6 +334,33 @@
    <label>排除路径（可选）<textarea id="excludePaths" name="exclude_paths" rows="2" spellcheck="false" autocapitalize="none" placeholder="Examples/*.lean"></textarea></label>
    <p>每行一个相对仓库根目录的路径模式。排除路径只影响覆盖统计，不能跳过必审模块。</p>
   </div>
+ </details>
+ <details id="resourceSettings" class="optionPanel">
+  <summary>调度与检查点 <span id="resourceState"></span></summary>
+  <label>调度时区<input id="scheduleTimezone" name="schedule_timezone" value="UTC" list="timezones" autocomplete="off" required maxlength="128"></label>
+  <datalist id="timezones"></datalist>
+  <div class="row">
+   <label>允许开始时间<input id="scheduleStart" name="schedule_start" type="time"></label>
+   <label>截止时间（不含）<input id="scheduleEnd" name="schedule_end" type="time"></label>
+  </div>
+  <p>可跨午夜。两项留空表示全天。时段和资源条件只限制新任务启动，不中断运行中的验证。</p>
+  <div class="row">
+   <label>主机 CPU 使用率上限（%）<input id="maxCpuPercent" name="max_cpu_percent" type="number" min="1" max="100" placeholder="不限"></label>
+   <label>主机可用内存下限（MiB）<input id="minMemoryMib" name="min_memory_mib" type="number" min="1" max="1048576" placeholder="不限"></label>
+  </div>
+  <p>白天为 08:00 至 20:00，其余为夜间。按启动时段选择线程数，留空沿用原设置。</p>
+  <div class="row">
+   <label>白天构建线程数<input id="dayBuildThreads" name="day_build_threads" type="number" min="1" max="64"></label>
+   <label>白天复检线程数<input id="dayReplayThreads" name="day_replay_threads" type="number" min="1" max="64"></label>
+  </div>
+  <div class="row">
+   <label>夜间构建线程数<input id="nightBuildThreads" name="night_build_threads" type="number" min="1" max="64"></label>
+   <label>夜间复检线程数<input id="nightReplayThreads" name="night_replay_threads" type="number" min="1" max="64"></label>
+  </div>
+  <label>检查点复用<select id="checkpointMode" name="checkpoint_mode">
+   <option value="off">关闭</option><option value="reuse">复用已完成的阶段</option>
+  </select></label>
+  <p>仅复用同一提交下匹配的完整声明检查或内核复检结果。中途打断的复检会从头开始。论文级验证始终重新检查。</p>
  </details>
  <details id="limits" class="optionPanel">
   <summary>资源与超时 <span id="limitState"></span></summary>

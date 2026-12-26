@@ -90,7 +90,8 @@ class TestDashboard(unittest.TestCase):
         worker.journal.stage(rid, "replay")
         old = dict(memory_bytes=round(9.9*2**30), memory_limit_bytes=12<<30,
                    sampled_at=1234, rss_bytes=7<<30)
-        record(worker.result, "RUNNING", sha, run_id=rid, stage="replay",
+        execution = dict(reused=["audit"], resumed_from="ad"*16, stage_seconds={"build": 1})
+        record(worker.result, "RUNNING", sha, run_id=rid, stage="replay", execution=execution,
                audit_progress=dict(phase="replay", replay=old))
         path = self.path.with_name("verifier-memory.json")
         record(path, "LIVE", memory_bytes=round(9.3*2**30), memory_limit_bytes=12<<30,
@@ -98,6 +99,7 @@ class TestDashboard(unittest.TestCase):
         state = self.request("state")
         snapshot = state["verifier_memory"]
         for run in (state["projects"][0]["result"], self.request("history/" + rid)):
+            self.assertEqual(run["execution"], execution)
             replay = run["audit_progress"]["replay"]
             self.assertEqual(replay["memory_bytes"], snapshot["memory_bytes"])
             self.assertEqual(replay["memory_sampled_at"], snapshot["timestamp"])
@@ -114,7 +116,7 @@ class TestDashboard(unittest.TestCase):
         self.request("check-updates", {}, code=401)
         self.login()
         with patch.object(dashboard, "MIRROR_ROOT", self.path.parent):
-            self.assertEqual(self.request("state")["about"]["version"], "0.7.1")
+            self.assertEqual(self.request("state")["about"]["version"], "0.8.0")
             self.request("check-updates", {}, code=403, csrf=False)
             self.request("check-updates", {}, code=202)
             self.assertTrue(self.request("state")["about"]["checking"])
@@ -132,6 +134,30 @@ class TestDashboard(unittest.TestCase):
         self.assertEqual(updated["request"], row["request"])
         self.assertEqual(updated["version_policy"], "stable")
         self.request("edit", data | item | {"version_policy": "invalid"}, code=400)
+
+    def test_resource_controls_and_legacy_edits(self):
+        self.login()
+        config = dict(repo="Example/Schedule")
+        ident = self.request("add", config)
+        old = self.request("state")["projects"][0]
+        self.assertEqual(old["checkpoint_mode"], "off")
+        self.assertTrue(old["schedule"]["allowed"])
+        settings = dict(checkpoint_mode="reuse", schedule_timezone="Asia/Taipei",
+                        day_build_threads="2", night_replay_threads="1",
+                        min_memory_mib="4096", max_cpu_percent="80",
+                        schedule_start="22:00", schedule_end="07:00")
+        self.request("edit", config | ident | settings)
+        self.request("edit", config | ident)
+        current = self.request("state")["projects"][0]
+        self.assertEqual({key: current[key] for key in settings}, settings)
+        self.assertEqual(current["request"], old["request"])
+        self.assertEqual(current["schedule"]["timezone"], "Asia/Taipei")
+        for invalid in (dict(checkpoint_mode="always"), dict(schedule_timezone="Bad/Zone"),
+                        dict(schedule_end=""), dict(day_build_threads=4), dict(max_cpu_percent="102")):
+            self.request("edit", config | ident | invalid, code=400)
+        self.assertEqual(dashboard.projects(self.path)[0]["checkpoint_mode"], "reuse")
+        self.request("edit", config | ident | dashboard.scheduling.DEFAULTS | {"checkpoint_mode": "off"})
+        self.assertTrue(self.request("state")["projects"][0]["schedule"]["allowed"])
 
     def test_theme_available_before_login(self):
         def asset(path):

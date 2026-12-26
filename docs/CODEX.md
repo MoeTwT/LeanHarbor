@@ -10,7 +10,7 @@ LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 
 
 ## 2. 在本地 Codex 电脑上一键注册
 
-**已注册的桌面用户升级 v0.7.1** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
+**已注册的桌面用户升级 v0.8.0** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
 
 **首次连接桌面端** 只需 Python 3.11 以上版本，无需安装 Codex CLI。将可信版本的脚本放在固定目录中，避免使用会被其他人改写的脚本路径。进入该目录后，按系统选择一条命令。
 
@@ -199,3 +199,7 @@ python3 "$client" report RUN_ID --full > report.json
 `verify` 和 `request` 的 CLI 等待上限为 86400 秒。设置正数 `--wait` 后，退出码 0 表示通过，1 表示失败、服务端错误、取消或中断，2 表示客户端或 API 错误，3 表示等待超时且任务可能仍在进行。默认不等待时，退出码 0 也可能只是已提交或仍在运行，不能据此判定通过。`history`、`report`、`theorems` 和 `compare` 的退出码只反映查询本身是否成功。
 
 在停用 GitHub Actions 前，先在测试分支验证一条错误证明和修正后的提交，核对两个 SHA 的报告，确认构建目标、审计要求和原工作流一致。NAS 上的验证结果不会自动满足 GitHub 分支保护要求的 PR 检查。
+
+### 0.8.0 调度与阶段复用
+
+用 `leanharbor_projects` 读取分支的 `schedule.allowed` 和 `schedule.reason`。排队时保留请求号，避免重复提交。用 `leanharbor_report` 查看 `execution.stage_seconds` 和 `execution.reused`。复用声明和内核复检时，来源分别为 `resumed_from` 和 `replay_from`。需要本次从头验证时选择 `paper`。旧版服务端缺少这些字段时无法判断复用情况。

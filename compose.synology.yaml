@@ -1,9 +1,9 @@
-# LeanHarbor 0.7.1 · DSM / Linux amd64
+# LeanHarbor 0.8.0 · DSM / Linux amd64
 # 保持原项目名和数据卷，按原配置设置 WEB_PASSWORD、API_TOKEN 及 WEB_BIND。
 # 有 .env 时可直接沿用。没有时可将整个引号内容替换为对应设置值。
 # 通过 HTTPS 或 SSH 隧道打开面板，再为私有分支设置令牌。
 x-base: &base
-  image: lolipix/leanharbor:0.7.1
+  image: lolipix/leanharbor:0.8.0
   restart: unless-stopped
   init: true
   cap_drop: ["ALL"]

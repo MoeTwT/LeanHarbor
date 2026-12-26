@@ -47,6 +47,73 @@ class TestHarbor(unittest.TestCase):
         self.assertEqual(self.h.status()["source"]["sha"], sha)
         return sha
 
+    def test_admission_before_claim(self):
+        sha = self.push()
+        self.h.schedule_settings.update(min_memory_mib="20")
+        with patch("scheduling._HOST.available", return_value=0):
+            self.assertFalse(self.h.verify_once())
+            self.assertEqual(self.h.status()["pending"], 1)
+            self.assertIsNone(self.h.run_id)
+        self.h.schedule_settings.update(day_build_threads="3", night_build_threads="3",
+                                        day_replay_threads="1", night_replay_threads="1")
+        with patch("scheduling._HOST.available", return_value=21 * 1024**2), patch.object(self.h, "build"):
+            self.assertTrue(self.h.verify_once())
+        run_info = self.h.journal.detail(self.h.run_id)
+        self.assertEqual(run_info["sha"], sha)
+        self.assertEqual(run_info["limits"]["lean_num_threads"], 3)
+        self.assertEqual(run_info["limits"]["replay_threads"], 1)
+        self.assertIsNone(self.h.default_limits["lean_num_threads"])
+        self.assertIn("checkout", run_info["execution"]["stage_seconds"])
+
+    @unittest.skipUnless(os.getenv("TEST_AUDIT_TOOLCHAIN"), "requires Lean with leanchecker")
+    def test_restart_after_scan_and_reuse(self):
+        class Interrupted(BaseException):
+            pass
+
+        def crash(*args, **kwargs):
+            if args[:3] == ("lake", "env", "leanchecker"):
+                raise Interrupted()
+            return run(*args, **kwargs)
+
+        (self.remote / "lean-toolchain").write_text(os.environ["TEST_AUDIT_TOOLCHAIN"] + "\n")
+        self.h.checkpoint_mode = "reuse"
+        sha = self.push()
+        with patch("harbor.run", side_effect=crash), self.assertRaises(Interrupted):
+            self.h.verify_once()
+        scan = self.h.run_id
+        self.h.journal.recover(self.h.result.parent)
+        interrupted = self.h.journal.detail(scan)
+        self.assertEqual(interrupted["state"], "INTERRUPTED")
+        self.assertEqual(interrupted["execution"]["checkpoints"], ["audit"])
+        self.assertTrue(self.h.verify_once())
+        replay = self.h.run_id
+        resumed = self.h.journal.detail(replay)
+        self.assertEqual(resumed["state"], "PASS")
+        self.assertEqual(resumed["execution"]["recovered_from"], scan)
+        self.assertEqual(resumed["execution"]["reused"], ["audit"])
+        self.assertIn("$ lake env leanchecker", resumed["log"])
+        self.assertNotIn("Inspect.lean", resumed["log"])
+
+        def rerun(mode):
+            self.h.journal.enqueue(self.h.ident, sha, {"mode": mode})
+            self.h.sync_once()
+            self.assertTrue(self.h.verify_once())
+            info = self.h.journal.detail(self.h.run_id)
+            self.assertEqual(info["state"], "PASS")
+            return info
+
+        hit = rerun("inherit")
+        self.assertEqual(hit["execution"]["reused"], ["audit", "replay"])
+        self.assertEqual(hit["execution"]["resumed_from"], scan)
+        self.assertEqual(hit["execution"]["replay_from"], replay)
+        self.assertNotIn("$ lake env leanchecker", hit["log"])
+        self.assertIn("$ lake --wfail", hit["log"])
+        self.assertEqual(hit["audit"]["leanchecker"], "passed")
+        fresh = rerun("paper")
+        self.assertEqual(fresh["execution"]["reused"], [])
+        self.assertIn("Inspect.lean", fresh["log"])
+        self.assertIn("$ lake env leanchecker", fresh["log"])
+
     def add_pair(self):
         (self.remote / "lean-toolchain").write_text("leanprover/lean4:v4.18.0\n")
         with (self.remote / "lakefile.toml").open("a") as out:

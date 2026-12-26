@@ -1,5 +1,11 @@
 # LeanHarbor milestones
 
+## 0.8.0
+
+- Schedule new jobs by branch, local time window, available host memory and CPU use. Set separate day and night thread counts for builds and kernel replay. Existing projects keep their current behavior.
+- Opt in to reuse complete declaration scans and successful kernel replays for identical inputs. A restarted automatic job can reuse a completed scan while replay starts over. Paper checks always run fresh.
+- Show waiting reasons, stage duration and original run IDs in the dashboard, history, HTTP and MCP. Journal schema 6 adds nullable execution metadata. Old runs retain their existing reports.
+
 ## 0.7.1
 
 - Compare two stored declaration audits on the same branch, including repeated attempts of one commit. Review theorem additions, removals and changes alongside the validation scope, duration and peak replay RSS.

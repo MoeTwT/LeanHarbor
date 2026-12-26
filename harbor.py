@@ -20,6 +20,7 @@ import threading
 import time
 
 import audit
+import scheduling
 import checks
 import credentials
 import failure
@@ -223,6 +224,10 @@ class Harbor:
             replay_warn_seconds=int(env.get("REPLAY_WARN_SECONDS") or 300),
         )
         self.default_limits = self.limits.copy()
+        self.schedule_settings = scheduling.normalize({})
+        self._last_wait = None
+        self.checkpoint_mode = "off"
+        self.execution = self.recovered_from = self._stage_name = None
         self.timing = None
         self.cache = env.get("MATHLIB_CACHE", "auto")
         strict = env.get("STRICT", "yes")
@@ -438,9 +443,20 @@ class Harbor:
             out.write(text)
         print(text, end="", flush=True)
 
+    def _advance(self, name):
+        if self.execution is None:
+            return
+        now = time.monotonic()
+        if self._stage_name:
+            times = self.execution["stage_seconds"]
+            key = self._stage_name
+            times[key] = round(times.get(key, 0) + now - self._stage_started, 3)
+        self._stage_name, self._stage_started = name, now
+
     def stage(self, name, state="RUNNING"):
         if not self.upgrade_target:
-            self.journal.stage(self.run_id, name)
+            self._advance(name)
+            self.journal.stage(self.run_id, name, self.execution)
         self.progress(name, state)
 
     def progress(self, name, state="RUNNING", download=None, audit_progress=None):
@@ -453,7 +469,7 @@ class Harbor:
                started=self.started, attempt=self.attempts, options=self.job_options,
                leanchecker=self.job_options["leanchecker"], download=download,
                audit_progress=audit_progress, replay_status=self.replay_status, limits=self.limits,
-               timing=self.timing, failure=self.failure if state == "FAIL" else None)
+               timing=self.timing, execution=self.execution, failure=self.failure if state == "FAIL" else None)
 
     def capture_versions(self, sha):
         self.dependencies_info = versions.inspect_work(self.work) | {"sha": sha}
@@ -640,9 +656,42 @@ class Harbor:
                         f" | proof policy violations: {len(policy['violations'])}\n")
             return policy
 
+        hooks = {}
+        if self.execution and self.execution["checkpoint_mode"] == "reuse":
+            from checkpoints import Checkpoints
+
+            self.append("[Checkpoint] Hashing toolchain, project and dependency inputs\n")
+            next_notice = time.monotonic() + 20
+
+            def guard():
+                nonlocal next_notice
+                self.check_cancelled()
+                if time.monotonic() >= next_notice:
+                    self.append("[Checkpoint] Checking inputs and persisted results\n")
+                    next_notice = time.monotonic() + 20
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Build deadline exceeded during checkpoint validation")
+
+            def checkpoint_event(action, phase, source):
+                suffix = "" if action == "saved" else f": {source}"
+                self.append(f"[Checkpoint] {phase} {action}{suffix}\n")
+                if action == "reused":
+                    self.execution["reused"].append(phase)
+                    self.execution["resumed_from" if phase == "audit" else "replay_from"] = source
+                elif action == "saved":
+                    self.execution["checkpoints"].append(phase)
+                self.journal.stage(self.run_id, self._stage_name, self.execution)
+                self.progress(self._stage_name)
+
+            context = dict(version=versions.VERSION, options=options, limits=self.limits.copy(),
+                           settings=self.proof_settings, baseline=self.proof_baseline,
+                           checks=self.checks, mathlib_cache=self.cache)
+            hooks = dict(checkpoint=Checkpoints(self.work, project=self.ident, sha=sha, run_id=self.run_id,
+                                                context=context, check=guard), on_checkpoint=checkpoint_event)
+
         try:
             self.audit = audit.run_audit(self.work, check, checker, fail_fast=strict and options["fail_fast"],
-                                         watch=proof_guard.watch(self.proof_settings), policy_check=evaluate_policy)
+                                         watch=proof_guard.watch(self.proof_settings), policy_check=evaluate_policy, **hooks)
         except audit.Cancelled as exc:
             if exc.report is not None:
                 self.audit = exc.report
@@ -704,17 +753,47 @@ class Harbor:
             source["state"] = "STALE"
         return source
 
+    def admit(self):
+        decision = scheduling.decide(self.schedule_settings)
+        if not decision["allowed"]:
+            # Publish the verifier's judgment only for blocked branches with work.
+            # A short expiry covers a worker restart or another branch taking over.
+            now = time.monotonic()
+            if (not self.upgrade_target and
+                    (not self._last_wait or self._last_wait[0] != decision["reason"]
+                     or now - self._last_wait[1] >= 6)):
+                self._last_wait = (decision["reason"], now)
+                if self.journal.pending(self.ident):
+                    record(self.result.with_suffix(".schedule.json"), "WAITING",
+                           settings=self.schedule_settings, decision=decision)
+            return None
+        if self._last_wait and not self.upgrade_target:
+            self.result.with_suffix(".schedule.json").unlink(missing_ok=True)
+            self._last_wait = None
+        self.limits = self.default_limits.copy()
+        for key in ("lean_num_threads", "replay_threads"):
+            if decision[key] is not None:
+                self.limits[key] = decision[key]
+        return decision
+
     def verify_once(self):
         source = self.snapshot()
         if source["state"] != "SYNC":
             return False
-        self.limits = self.default_limits.copy()
+        decision = self.admit()
+        if not decision:
+            return False
         self.timing = None
         job = self.journal.claim(self, source["sha"])
         if not job:
             return False
         self.run_id, self.last, self.attempts = job
         sha = self.last
+        self._stage_name = None
+        mode = "off" if self.job_options["mode"] in ("quick", "paper") else self.checkpoint_mode
+        self.execution = dict(checkpoint_mode=mode, recovered_from=self.recovered_from,
+                              resumed_from=None, replay_from=None, reused=[], checkpoints=[],
+                              stage_seconds={}, schedule=decision)
         self.audit = self.failure = None
         self.dependencies_info = None
         self.replay_status = None
@@ -753,7 +832,8 @@ class Harbor:
             run_root = self.work
             self.work = original_work
         self.append(f"\n{state}  {summary or sha}\n")
-        self.journal.stage(self.run_id, step)
+        self._advance(None)
+        self.journal.stage(self.run_id, step, self.execution)
         elapsed = round((time.monotonic() - clock) * 1000)
         final = self.journal.finish(self.run_id, state, elapsed, self.logfile.read_text(errors="replace"),
                                     self.audit, summary, failure=self.failure,
@@ -786,7 +866,9 @@ class Harbor:
         trial.logfile = trial.result.with_suffix(".log")
         trial.upgrade_target = target
         trial.last = sha
-        trial.limits = self.default_limits.copy()
+        trial.execution = None
+        if not trial.admit():
+            return False
         trial.timing = None
         trial.run_id = trial.audit = trial.replay_status = trial.dependencies_info = trial.failure = None
         trial.first_error = None
@@ -863,6 +945,10 @@ def from_project(project):
     if project.get("leanchecker", "inherit") != "inherit":
         env["LEANCHECKER"] = project["leanchecker"]
     worker = Harbor(env)
+    worker.schedule_settings = scheduling.normalize(project)
+    worker.checkpoint_mode = project.get("checkpoint_mode", "off")
+    if worker.checkpoint_mode not in ("off", "reuse"):
+        raise ValueError("Expected checkpoint_mode off or reuse")
     worker.proof_settings = proof_guard.settings(project)
     worker.proof_baseline = project.get("proof_baseline")
     worker.credential_key = project.get("_credential", "")

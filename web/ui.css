@@ -166,7 +166,7 @@ aside{padding:20px 13px}
  .replayPanel dl{grid-template-columns:1fr;gap:4px}
  .replayPanel dl div{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px;padding:5px 8px}
  .replayPanel dd{margin:0;font-size:13px}
- #limits .row{grid-template-columns:1fr;gap:0}
+ #limits .row,#resourceSettings .row{grid-template-columns:1fr;gap:0}
 }
 .auditProgress.stalled [role="status"]{color:var(--warning-text)}
 #stages .skipped{color:var(--skipped)}
@@ -286,6 +286,7 @@ form p,.error:not(:empty){margin-top:16px}
 :is(#metrics,.coverageTrack) progress::-webkit-progress-bar{background:var(--meter-bg)}
 :is(#metrics,.coverageTrack) progress::-webkit-progress-value{background:var(--meter);border-radius:6px}
 :is(#metrics,.coverageTrack) progress::-moz-progress-bar{background:var(--meter);border-radius:6px}
+#scheduleWait{padding:7px 12px;font-size:13px;color:var(--warning-text);background:var(--warning-bg);border-radius:6px;margin-top:10px;overflow-wrap:anywhere}
 #queue{padding:7px 12px;font-size:13px;color:var(--queue-ink);background:var(--queue-bg);border-radius:6px;margin-top:10px}
 #stages{gap:6px}
 #stages>div{gap:5px}
@@ -804,3 +805,18 @@ form p,.error:not(:empty){margin-top:16px}
  .compareItem>summary code{flex-basis:calc(100% - 32px)}
  .compareItem>summary .diffTags{margin-left:22px}
 }
+
+#resourceSettings p{margin-top:6px}
+#resourceSettings .row{align-items:end}
+#resourceSettings summary{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#resourceSettings summary::before{content:'▸';color:var(--brand)}
+#resourceSettings[open] summary::before{content:'▾'}
+#resourceState{margin-left:auto}
+#liveExecution{margin-top:12px;padding-inline:0}
+:is(#liveExecution,#runExecution) p{color:var(--secondary);margin:0 0 5px}
+.stageTime{display:grid;grid-template-columns:minmax(5em,auto) 1fr auto;align-items:center;gap:2px 12px;padding:5px 0;font-variant-numeric:tabular-nums}
+.stageTime small{grid-column:1/-1;color:var(--brand);font-size:12px}
+.timeTrack{appearance:none;width:100%;min-width:0;height:6px;border:none;border-radius:4px;background:var(--track)}
+.timeTrack::-webkit-meter-bar{height:6px;border:none;border-radius:4px;background:var(--track)}
+.timeTrack::-webkit-meter-optimum-value{border-radius:4px;background:var(--brand)}
+.timeTrack::-moz-meter-bar{border-radius:4px;background:var(--brand)}

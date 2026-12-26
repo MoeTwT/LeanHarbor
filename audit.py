@@ -244,7 +244,8 @@ class Cancelled(Exception):
     report = None
 
 
-def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=None, policy_check=None) -> dict:
+def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=None, policy_check=None,
+              checkpoint=None, on_checkpoint=None) -> dict:
     """Call check(*argv) in work, using the same timeout and logs as the build."""
     if mode not in ("yes", "no", "auto"):
         raise ValueError("Expected leanchecker mode auto, yes or no")
@@ -260,30 +261,40 @@ def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=N
         report["errors"].append("No compiled project modules with matching Lean sources found")
         return report
     try:
-        with tempfile.TemporaryDirectory(prefix="leanharbor-") as tmp:
-            helper = Path(tmp) / "Inspect.lean"
-            source, result = Path(tmp) / "modules", Path(tmp) / "report.json"
-            helper.write_text(_INSPECTOR)
-            if watch:
-                names = [*watch.get("theorems", []), *watch.get("definitions", [])]
-                source.with_suffix(".watch").write_text("\n".join(names))
-            source.write_text("\n".join(modules) + "\n")
-            check("lake", "env", "lean", "--run", str(helper), str(source), str(result))
-            data = json.loads(result.read_text())
-            read_fingerprints(Path(str(result) + ".keys"), data["declarations"]["theorems"])
-        report.update(data["declarations"])
-        report["statements"] = fingerprint_statements(report.get("statements", []))
-        rows = report["theorems"]
-        for row in rows:
-            if source_path := sources.get(row.get("module")):
-                row["source"] = source_path
-        report["fingerprints"] = dict(
-            types=sum("type_fingerprint" in row for row in rows),
-            proofs=sum("proof_fingerprint" in row for row in rows))
-        report["declarations_complete"] = True
-        report["theorem_count"] = len(rows)
-        report["unfinished_count"] = sum(t["unfinished"] for t in rows)
-        report["axioms"] = sorted({a for t in rows for a in t["axioms"]})
+        notify = on_checkpoint or (lambda *args: None)
+        saved = checkpoint.load(modules) if checkpoint else None
+        if saved:
+            report.update(saved["report"])
+            available = saved["checker_available"]
+            notify("reused", "audit", saved["run_id"])
+        else:
+            if checkpoint:
+                notify("miss", "audit", checkpoint.reason)
+            with tempfile.TemporaryDirectory(prefix="leanharbor-") as tmp:
+                helper = Path(tmp) / "Inspect.lean"
+                source, result = Path(tmp) / "modules", Path(tmp) / "report.json"
+                helper.write_text(_INSPECTOR)
+                if watch:
+                    names = [*watch.get("theorems", []), *watch.get("definitions", [])]
+                    source.with_suffix(".watch").write_text("\n".join(names))
+                source.write_text("\n".join(modules) + "\n")
+                check("lake", "env", "lean", "--run", str(helper), str(source), str(result))
+                data = json.loads(result.read_text())
+                read_fingerprints(Path(str(result) + ".keys"), data["declarations"]["theorems"])
+            report.update(data["declarations"])
+            report["statements"] = fingerprint_statements(report.get("statements", []))
+            rows = report["theorems"]
+            for row in rows:
+                if source_path := sources.get(row.get("module")):
+                    row["source"] = source_path
+            report["fingerprints"] = dict(
+                types=sum("type_fingerprint" in row for row in rows),
+                proofs=sum("proof_fingerprint" in row for row in rows))
+            report["declarations_complete"] = True
+            report["theorem_count"] = len(rows)
+            report["unfinished_count"] = sum(t["unfinished"] for t in rows)
+            report["axioms"] = sorted({a for t in rows for a in t["axioms"]})
+            available = data["checker_available"]
         if policy_check:
             report["policy"] = policy_check(report)
         if (report.get("policy", {}).get("violations") or
@@ -291,11 +302,23 @@ def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=N
             # Keep the complete declaration report even when replay is skipped.
             report["stopped_early"] = True
             return report
+        clean = not (report["unfinished_count"] or report["unfinished_definitions"])
+        if checkpoint and clean and not saved:
+            if checkpoint.save_scan(report, available):
+                notify("saved", "audit", checkpoint.reason)
+            else:
+                notify("skipped", "audit", checkpoint.reason)
         if mode != "no":
-            if data["checker_available"]:
-                report["leanchecker"] = "failed"
-                check("lake", "env", "leanchecker", "--verbose", *_roots(modules), replay_modules=modules)
-                report["leanchecker"] = "passed"
+            if available:
+                if saved and saved.get("replay_run_id"):
+                    notify("reused", "replay", saved["replay_run_id"])
+                    report["leanchecker"] = "passed"
+                else:
+                    report["leanchecker"] = "failed"
+                    check("lake", "env", "leanchecker", "--verbose", *_roots(modules), replay_modules=modules)
+                    report["leanchecker"] = "passed"
+                    if checkpoint and clean:
+                        notify("saved" if checkpoint.save_replay(report) else "skipped", "replay", checkpoint.reason)
             else:
                 report["leanchecker"] = "unavailable"
                 if mode == "yes":

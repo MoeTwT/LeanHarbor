@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Required, TypedDict
 from urllib.parse import urlencode, urlsplit
 
-CLIENT_VERSION = "0.7.1"
+CLIENT_VERSION = "0.8.0"
 
 
 class ClientError(Exception):
@@ -493,6 +493,7 @@ TOOLS: dict[str, tuple[str, dict[str, Argument], list[str]]] = {
     "about": (("Read LeanHarbor server version, client_version and release update status. "
                "Use leanharbor_versions for Lean, Mathlib and project dependencies."), {}, []),
     "projects": (("List monitored branches, states and live result.audit_progress when available. "
+                  "On 0.8.0+, schedule shows current eligibility and result.execution records checkpoint reuse. "
                   "Use result.run_id with leanharbor_report. Do not poll the project id."), {}, []),
     "versions": (("Read Lean and Mathlib versions, branch and run dependencies, and isolated upgrade trials. "
                   "Compare versions.sha with result.dependencies_info.sha when available. "
@@ -535,9 +536,11 @@ TOOLS: dict[str, tuple[str, dict[str, Argument], list[str]]] = {
                  "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}},
                 ["base", "head"]),
     "report": (("Read a run by history id or result.run_id, including automatic runs. "
+                "On 0.8.0+, execution includes stage_seconds and the source runs of reused stages. "
                 "Check audit_progress for live updates and audit.policy for statement changes, axiom dependencies and coverage. Use full for statement text and complete source lists."),
                {"id": STRING, "full": {"type": "boolean"}}, ["id"]),
-    "verify": (("Start a fresh check of an already pushed, trusted commit on a monitored branch. "
+    "verify": (("Queue verification of an already pushed, trusted commit on a monitored branch. "
+                "Scheduling may delay admission. Paper mode bypasses audit and replay checkpoints. "
                 "Supply owner/repo, the exact branch and full SHA. This runs repository code on the NAS."),
                {"repo": STRING, "branch": STRING, "sha": SHA_ARG, "wait": WAIT,
                 "mode": {**STRING, "enum": MODES, "description": "quick builds only, daily skips replay, full requires strict replay, paper starts clean."},

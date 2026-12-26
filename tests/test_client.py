@@ -321,14 +321,16 @@ class TestClient(unittest.TestCase):
     def test_live_audit_progress_and_project_ids_over_mcp(self):
         marker, run_id = "af" * 10, "b1" * 16
         progress = {"phase": "theorems", "current": 100, "total": 301, "eta": 8}
+        execution = {"reused": ["audit"], "resumed_from": "ce"*16, "stage_seconds": {"build": 5}}
+        schedule = {"allowed": False, "reason": "memory"}
         self.api.replies["/api/state"]["projects"] = [
             {"repo": "example/lean", "id": "c5" * 10, "request": marker,
              "source": {"request": marker, "sha": SHA},
-             "result": {"request": marker, "run_id": run_id, "audit_progress": progress}},
-            {"repo": "example/waiting", "result": None},
+             "result": {"request": marker, "run_id": run_id, "audit_progress": progress, "execution": execution}},
+            {"repo": "example/waiting", "result": None, "schedule": schedule},
         ]
         self.api.replies["/api/history/" + run_id] = self.report | {
-            "id": run_id, "state": "RUNNING", "audit": None, "audit_progress": progress,
+            "id": run_id, "state": "RUNNING", "audit": None, "audit_progress": progress, "execution": execution,
         }
         calls = [("projects", {}), ("report", {"id": run_id}), ("request", {"request": marker})]
         wire = "".join(json.dumps({
@@ -340,7 +342,9 @@ class TestClient(unittest.TestCase):
         projects, report, error = (r["content"][0]["text"] for r in replies)
         self.assertNotIn("request", projects)
         first, waiting = json.loads(projects)
-        self.assertEqual(first["result"], {"run_id": run_id, "audit_progress": progress})
+        self.assertEqual(first["result"], {"run_id": run_id, "audit_progress": progress, "execution": execution})
+        self.assertEqual(waiting["schedule"], schedule)
+        self.assertEqual(json.loads(report)["execution"], execution)
         self.assertEqual(first["source"], {"sha": SHA})
         self.assertIsNone(waiting["result"])
         self.assertEqual(json.loads(report)["audit_progress"], progress)
@@ -352,7 +356,7 @@ class TestClient(unittest.TestCase):
 
     def test_about_mcp_and_older_server(self):
         old = json.loads(self.cli("about").stdout)
-        self.assertEqual(old["client_version"], "0.7.1")
+        self.assertEqual(old["client_version"], "0.8.0")
         self.assertIsNone(old["version"])
         self.assertIsNone(old["update_available"])
         about = {"version": "0.5.4", "latest": "0.5.3", "update_available": False,
@@ -362,7 +366,7 @@ class TestClient(unittest.TestCase):
                    "params": {"name": "leanharbor_about"}}
         response = json.loads(self.cli("mcp", payload=json.dumps(message) + "\n").stdout)["result"]
         self.assertFalse(response["isError"])
-        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "0.7.1"})
+        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "0.8.0"})
         self.assertEqual(self.api.calls, [("GET", "/api/state", {}, None)] * 2)
 
     def test_versions_filters_and_selected_trial_over_mcp(self):
@@ -514,7 +518,7 @@ class TestClient(unittest.TestCase):
         replies = [json.loads(line) for line in self.cli("mcp", payload=wire).stdout.splitlines()]
         self.assertEqual([x["id"] for x in replies], [1, 2, 3, 4, 5])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.7.1")
+        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "0.8.0")
         tools = {t["name"]: t for t in replies[1]["result"]["tools"]}
         self.assertEqual(len(tools), 10)
         compare = tools["leanharbor_compare"]
