@@ -302,6 +302,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         assets = {"/": ("index.html", "text/html"), "/ui.css": ("ui.css", "text/css"),
+                  "/theme.js": ("theme.js", "text/javascript"),
                   "/i18n.js": ("i18n.js", "text/javascript"),
                   "/ui.js": ("ui.js", "text/javascript"), "/harbor.svg": ("harbor.svg", "image/svg+xml")}
         if url.path in assets:

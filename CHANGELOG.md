@@ -1,5 +1,10 @@
 # LeanHarbor milestones
 
+## 0.5.9
+
+- Follow the system appearance by default or choose a persistent light or dark theme from the header. Switching themes does not reload the page or interrupt verification.
+- Only the web service needs updating from 0.5.8.
+
 ## 0.5.8
 
 - Adjust total and replay timeouts on a running verification without restarting its subprocess. Changes apply only to the selected run and take effect after verifier acknowledgement. The original start times and branch defaults are preserved.

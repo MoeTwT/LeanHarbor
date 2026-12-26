@@ -82,7 +82,7 @@ class TestDashboard(unittest.TestCase):
         self.request("check-updates", {}, code=401)
         self.login()
         with patch.object(dashboard, "MIRROR_ROOT", self.path.parent):
-            self.assertEqual(self.request("state")["about"]["version"], "0.5.8")
+            self.assertEqual(self.request("state")["about"]["version"], "0.5.9")
             self.request("check-updates", {}, code=403, csrf=False)
             self.request("check-updates", {}, code=202)
             self.assertTrue(self.request("state")["about"]["checking"])
@@ -100,6 +100,19 @@ class TestDashboard(unittest.TestCase):
         self.assertEqual(updated["request"], row["request"])
         self.assertEqual(updated["version_policy"], "stable")
         self.request("edit", data | item | {"version_policy": "invalid"}, code=400)
+
+    def test_theme_available_before_login(self):
+        def asset(path):
+            conn = http.client.HTTPConnection(*self.server.server_address, timeout=3)
+            self.addCleanup(conn.close)
+            conn.request("GET", path)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            return response.read().decode()
+        html = asset("/")
+        self.assertLess(html.index('src="/theme.js"'), html.index('href="/ui.css"'))
+        self.assertIn("prefers-color-scheme", asset("/theme.js"))
+        self.assertIn('id="theme"', html)
 
     def test_access(self):
         self.request("state", code=401)

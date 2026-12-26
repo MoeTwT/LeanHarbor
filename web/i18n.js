@@ -24,6 +24,7 @@ languageButton.onclick = () => {
 };
 
 const labels = {
+  '外观':'Appearance', '跟随系统':'System', '浅色':'Light', '深色':'Dark',
   '调整本次时限':'Adjust time limits', '加 1 小时':'+1 hour', '加 4 小时':'+4 hours',
   '仅影响本次验证，从各阶段原起点计时。':'Only this run changes. Each limit is measured from its original start.',
   '应用到本次':'Apply to this run',

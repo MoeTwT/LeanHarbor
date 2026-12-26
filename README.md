@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 0.5.8](CHANGELOG.md)
+[Version 0.5.9](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -11,6 +11,8 @@ The dashboard follows your browser language. Use the language button in the head
 ![Example of toolchain download progress](docs/download-en.png)
 
 After checkout, use **Adjust time limits** for the active verification. Quick additions extend both configured limits. Leave the replay limit blank to use only the run limit. Each timer keeps its original start. Wait for verifier confirmation. Branch defaults are unchanged. Runs started on older workers cannot be extended.
+
+Use the appearance menu next to the language button to follow your system or choose Light or Dark. The preference is saved in this browser.
 
 ## Versions and updates
 
