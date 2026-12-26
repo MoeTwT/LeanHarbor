@@ -1,5 +1,10 @@
 # LeanHarbor milestones
 
+## 0.5.8
+
+- Adjust total and replay timeouts on a running verification without restarting its subprocess. Changes apply only to the selected run and take effect after verifier acknowledgement. The original start times and branch defaults are preserved.
+- Update web and verify together between runs. A verifier started on an older version cannot apply live changes.
+
 ## 0.5.7
 
 - Display verifier memory as a usage bar with used and total values alongside host memory. Show text only when there is no reliable ratio.

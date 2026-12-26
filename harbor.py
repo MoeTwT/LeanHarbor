@@ -37,22 +37,34 @@ LIMIT_RANGES = {
 }
 
 
+def valid_duration(value):
+    return type(value) is int and 60 <= value <= 604800
+
+
 def log(*args):
     print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), *args, flush=True)
 
 
-def stream(proc, timeout, output, terminal=None, transfer=None):
+def stream(proc, timeout, output, terminal=None, transfer=None, live_deadline=None):
     """Drain both output streams even for progress updates without a newline."""
     deadline = time.monotonic() + timeout
+    def remaining_time():
+        nonlocal deadline, timeout
+        if live_deadline:
+            updated = live_deadline(deadline)
+            timeout += updated - deadline
+            deadline = updated
+        return deadline - time.monotonic()
+
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     with selectors.DefaultSelector() as selector:
         source = terminal if terminal is not None else proc.stdout.fileno()
         selector.register(source, selectors.EVENT_READ)
         while True:
-            remaining = deadline - time.monotonic()
+            remaining = remaining_time()
             if remaining <= 0:
                 raise sp.TimeoutExpired(proc.args, timeout)
-            if not selector.select(min(remaining, 1) if transfer else remaining):
+            if not selector.select(min(remaining, 1) if transfer or live_deadline else remaining):
                 if transfer:
                     transfer.tick()
                 continue
@@ -69,19 +81,20 @@ def stream(proc, timeout, output, terminal=None, transfer=None):
             output(text)
             if not chunk:
                 break
-    # A process may close stdout before exiting. Keep the original deadline.
+    # A silent child may close stdout before exit. Continue polling for changes.
     while True:
-        remaining = deadline - time.monotonic()
+        remaining = remaining_time()
         try:
-            proc.wait(timeout=max(0, min(1, remaining) if transfer else remaining))
+            proc.wait(timeout=max(0, min(1, remaining) if transfer or live_deadline else remaining))
             break
         except sp.TimeoutExpired:
-            if not transfer or time.monotonic() >= deadline:
+            if remaining_time() <= 0:
                 raise sp.TimeoutExpired(proc.args, timeout) from None
-            transfer.tick()
+            if transfer:
+                transfer.tick()
 
 
-def run(*command, cwd=None, capture=False, timeout=180, output=None, transfer=None, threads=None):
+def run(*command, cwd=None, capture=False, timeout=180, output=None, transfer=None, threads=None, live_deadline=None):
     with ExitStack() as stack:
         master = slave = None
         env = dict(os.environ, LEAN_NUM_THREADS=str(threads)) if threads else None
@@ -109,7 +122,7 @@ def run(*command, cwd=None, capture=False, timeout=180, output=None, transfer=No
             if transfer and transfer.kind == "replay":
                 transfer.attach(proc.pid)
             if output:
-                stream(proc, timeout, output, master, transfer)
+                stream(proc, timeout, output, master, transfer, live_deadline)
             else:
                 out, _ = proc.communicate(timeout=timeout)
         except BaseException:
@@ -190,6 +203,8 @@ class Harbor:
             replay_timeout_seconds=int(env["REPLAY_TIMEOUT_SECONDS"]) if env.get("REPLAY_TIMEOUT_SECONDS") else None,
             replay_warn_seconds=int(env.get("REPLAY_WARN_SECONDS") or 300),
         )
+        self.default_limits = self.limits.copy()
+        self.timing = None
         self.cache = env.get("MATHLIB_CACHE", "auto")
         strict = env.get("STRICT", "yes")
         if self.interval < 60 or self.timeout <= 0:
@@ -345,7 +360,8 @@ class Harbor:
         record(self.result, state, self.last, request=self.request, stage=name, run_id=self.run_id,
                dependencies_info=self.dependencies_info,
                started=self.started, attempt=self.attempts, leanchecker=self.checker, download=download,
-               audit_progress=audit_progress, replay_status=self.replay_status, limits=self.limits)
+               audit_progress=audit_progress, replay_status=self.replay_status, limits=self.limits,
+               timing=self.timing)
 
     def capture_versions(self, sha):
         self.dependencies_info = versions.inspect_work(self.work) | {"sha": sha}
@@ -354,7 +370,11 @@ class Harbor:
 
     def build(self, sha):
         self.checkout(sha)
-        deadline = time.monotonic() + self.timeout
+        started = time.monotonic()
+        deadline = started + self.timeout
+        if self.run_id and not self.upgrade_target:
+            self.timing = dict(started=time.time(), revision=0, replay_started=None, rejected=False)
+        last_poll = -1.0
         if self.upgrade_target:
             self.stage("prepare")
             versions.prepare(self.work, self.upgrade_target)
@@ -364,7 +384,7 @@ class Harbor:
         replay = None
 
         def check(*cmd, stage=None, replay_modules=()):
-            nonlocal replay
+            nonlocal replay, deadline, last_poll
             if stage:
                 step = stage
             elif cmd[0] == "lean":
@@ -374,6 +394,8 @@ class Harbor:
             else:
                 step = {"update": "update", "exe": "cache", "check-build": "targets", "env": "audit",
                         "--wfail": "strict"}.get(cmd[1], "build")
+            if self.timing and step == "replay":
+                self.timing["replay_started"] = time.time()
             self.stage(step)
             self.append("\n$ " + shlex.join(cmd) + "\n")
             if stage:
@@ -389,10 +411,49 @@ class Harbor:
                 meter = audit.AuditProgress(
                     step, lambda data: self.progress(step, audit_progress=data), self.append,
                     warn_seconds=self.limits["replay_warn_seconds"])
+            bound = "total"
+            replay_start = None
+
+            def adjust(previous):
+                nonlocal deadline, last_poll, bound
+                now = time.monotonic()
+                if now - last_poll < 0.5 and now < previous:
+                    return previous
+                last_poll = now
+                change = read(REGISTRY.with_name(f"{self.ident}.deadline.json"))
+                if (not isinstance(change, dict) or change.get("run_id") != self.run_id
+                        or change.get("revision") != self.timing["revision"] + 1):
+                    return previous
+                total, cap = change.get("timeout_seconds"), change.get("replay_timeout_seconds")
+                if not valid_duration(total) or (cap is not None and not valid_duration(cap)):
+                    return previous
+                end = started + total
+                capped = replay_start is not None and cap is not None and replay_start + cap < end
+                effective = replay_start + cap if capped else end
+                rejected = effective - now < 5
+                self.timing.update(revision=change["revision"], rejected=rejected)
+                if rejected:
+                    self.append("\n[Limits] Change rejected: less than five seconds remaining.\n")
+                else:
+                    deadline = end
+                    bound = "replay" if capped else "total"
+                    self.limits.update(timeout_seconds=total, replay_timeout_seconds=cap)
+                    self.journal.update_limits(self.run_id, self.limits)
+                    self.append(f"\n[Limits] Run {total}s | replay {cap or 'inherit'} | remaining {effective-now:.1f}s\n")
+                    if replay_start is not None:
+                        meter.replay.update(budget_seconds=round(effective-replay_start, 2), deadline=bound)
+                if step in ("audit", "strict", "replay"):
+                    meter.tick(force=True)
+                else:
+                    self.progress(step, download=read(self.result).get("download"))
+                return previous if rejected else effective
+
+            live = adjust if self.timing and not self.upgrade_target else None
             if step != "replay":
                 return run(*cmd, cwd=self.work, timeout=remaining, output=self.append,
-                           transfer=meter, threads=self.limits["lean_num_threads"])
+                           transfer=meter, threads=self.limits["lean_num_threads"], live_deadline=live)
 
+            replay_start = time.monotonic()
             threads = self.limits["replay_threads"]
             limit = self.limits["replay_timeout_seconds"]
             budget = min(remaining, limit) if limit else remaining
@@ -404,14 +465,14 @@ class Harbor:
             self.append(f"[Replay] Lean threads {threads or 'auto'} | budget {budget:.1f}s ({bound})\n")
             code, timed_out = None, False
             try:
-                run(*cmd, cwd=self.work, timeout=budget, output=self.append, transfer=meter, threads=threads)
+                run(*cmd, cwd=self.work, timeout=budget, output=self.append, transfer=meter, threads=threads, live_deadline=live)
                 code = 0
             except sp.TimeoutExpired:
                 timed_out = True
                 self.append(f"\n[Replay] Timeout ({bound} deadline)\n")
                 message = ("Replay timeout reached. Increase or clear Replay timeout."
                            if bound == "replay" else "Run timeout reached during replay. Increase Run timeout.")
-                raise RuntimeError(f"{message} ({budget:.1f}s){meter.module_summary()}") from None
+                raise RuntimeError(f"{message} ({meter.replay['budget_seconds']:.1f}s){meter.module_summary()}") from None
             except sp.CalledProcessError as exc:
                 code = exc.returncode
                 raise
@@ -482,6 +543,8 @@ class Harbor:
         source = self.snapshot()
         if source["state"] != "SYNC":
             return False
+        self.limits = self.default_limits.copy()
+        self.timing = None
         job = self.journal.claim(self, source["sha"])
         if not job:
             return False
@@ -531,6 +594,8 @@ class Harbor:
         trial.logfile = trial.result.with_suffix(".log")
         trial.upgrade_target = target
         trial.last = sha
+        trial.limits = self.default_limits.copy()
+        trial.timing = None
         trial.run_id = trial.audit = trial.replay_status = trial.dependencies_info = None
         trial.started = int(time.time())
         trial.logfile.write_text(f"Trial {sha} → {target}\n")

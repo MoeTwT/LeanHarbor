@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 0.5.7](CHANGELOG.md)
+[Version 0.5.8](CHANGELOG.md)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -9,6 +9,8 @@ LeanHarbor monitors trusted GitHub repositories and verifies their latest Lean 4
 The dashboard follows your browser language. Use the language button in the header to save your choice. During setup it shows the Lean toolchain download size and Mathlib cache file counts when available. If the total is unknown, the progress bar stays indeterminate.
 
 ![Example of toolchain download progress](docs/download-en.png)
+
+After checkout, use **Adjust time limits** for the active verification. Quick additions extend both configured limits. Leave the replay limit blank to use only the run limit. Each timer keeps its original start. Wait for verifier confirmation. Branch defaults are unchanged. Runs started on older workers cannot be extended.
 
 ## Versions and updates
 

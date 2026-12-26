@@ -18,7 +18,7 @@
 </div></header>
 <section id="login" hidden>
  <img src="/harbor.svg" alt="" width="640" height="330">
- <form id="signin"><h1>登录 LeanHarbor <small>v0.5.5</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
+ <form id="signin"><h1>登录 LeanHarbor <small>v0.5.8</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
  <label>管理密码<input name="password" required type="password" placeholder="输入管理密码" autocomplete="current-password"></label>
  <div class="error" role="alert" id="loginError"></div>
  <button class="primary" data-icon="arrow">进入工作台</button></form>
@@ -43,6 +43,7 @@
    <button id="versionLink"><span data-icon="about">版本与依赖</span><span id="trialStatus"></span></button>
    <div id="queue" hidden></div>
    <div id="stages"></div>
+   <div id="liveTime" hidden><span id="timeLeft" role="status"></span><button id="adjustTime" class="outline" data-icon="clock">调整本次时限</button></div>
    <div id="auditProgress" class="auditProgress" hidden></div>
    <div id="transfer" hidden>
     <div class="transferHead"><strong data-icon="download"><span id="transferTitle"></span></strong><b id="transferPercent"></b></div>
@@ -186,6 +187,15 @@
   <section id="auditSection" hidden></section>
  </div>
 </dialog>
+<dialog id="timeDialog" aria-labelledby="timeTitle"><form id="timeForm">
+ <div class="dialogHead"><h2 id="timeTitle">调整本次时限</h2><code id="timeSha"></code></div>
+ <p>仅影响本次验证，从各阶段原起点计时。</p>
+ <div class="timeChoices"><button type="button" class="outline" id="plusOne">加 1 小时</button><button type="button" class="outline" id="plusFour">加 4 小时</button></div>
+ <label>总超时（秒）<input required id="runSeconds" type="number" step="1" min="60" max="604800"></label>
+ <label>复检超时（秒）<input id="replaySeconds" type="number" step="1" min="60" max="604800" placeholder="仅受总超时限制"></label>
+ <p id="timePreview"></p><div role="alert" class="error" id="timeError"></div>
+ <div class="dialogFoot"><button type="button" id="cancelTime" class="plain">取消</button><button class="primary" id="applyTime">应用到本次</button></div>
+</form></dialog>
 <dialog id="editor" aria-labelledby="formTitle"><form id="settings" autocomplete="off">
  <div class="dialogHead"><h2 id="formTitle"></h2><button type="button" class="plain close" aria-label="关闭编辑器" data-icon="close"></button></div>
  <div id="editorFields">

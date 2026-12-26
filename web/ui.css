@@ -498,3 +498,8 @@ form p,.error:not(:empty){margin-top:16px}
  #nav button{padding-inline:6px;font-size:13px}
  #nav{justify-content:space-between}
 }
+
+#liveTime:not([hidden]),.timeChoices{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px}
+#liveTime{justify-content:space-between;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+#liveTime button,.timeChoices button{font-size:13px;padding:7px 12px}
+#timePreview{color:var(--brand);font-weight:600}

@@ -196,6 +196,10 @@ class Journal:
         with self.db(True) as db:
             db.execute("INSERT OR REPLACE INTO run_dependencies VALUES(?,?)", (run_id, json.dumps(info)))
 
+    def update_limits(self, run_id, limits):
+        with self.db(True) as db:
+            db.execute("UPDATE run_limits SET settings=? WHERE run_id=?", (json.dumps(limits), run_id))
+
     def stage(self, run_id, stage):
         with self.db(True) as db:
             db.execute("UPDATE runs SET stage=? WHERE id=?", (stage, run_id))

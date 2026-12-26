@@ -45,6 +45,24 @@ class TestDashboard(unittest.TestCase):
     def login(self):
         self.request("login", {"password": dashboard.PASSWORD})
 
+    def test_deadline_requires_session_and_current_run(self):
+        self.request("deadline", {}, code=401)
+        self.login()
+        self.request("deadline", {}, code=403, csrf=False)
+        entry = self.request("add", {"repo": "test/demo"})
+        self.request("deadline", entry, code=400)
+        from harbor import record
+        import time
+        worker = dashboard.from_project(dashboard.projects(self.path)[0])
+        record(worker.result, "RUNNING", run_id="a"*32, stage="replay",
+               timing=dict(revision=0, started=time.time()-300, replay_started=time.time()-100))
+        data = dict(id=worker.ident, run_id="a"*32, revision=0, timeout_seconds=900,
+                    replay_timeout_seconds=None)
+        self.request("deadline", data | {"timeout_seconds": 120}, code=400)
+        self.request("deadline", data | {"replay_timeout_seconds": 60}, code=400)
+        self.assertEqual(self.request("deadline", data, code=202)["revision"], 1)
+        self.request("deadline", data, code=400)
+
     def test_idle_verifier_memory(self):
         from harbor import record
         self.login()
@@ -64,7 +82,7 @@ class TestDashboard(unittest.TestCase):
         self.request("check-updates", {}, code=401)
         self.login()
         with patch.object(dashboard, "MIRROR_ROOT", self.path.parent):
-            self.assertEqual(self.request("state")["about"]["version"], "0.5.7")
+            self.assertEqual(self.request("state")["about"]["version"], "0.5.8")
             self.request("check-updates", {}, code=403, csrf=False)
             self.request("check-updates", {}, code=202)
             self.assertTrue(self.request("state")["about"]["checking"])

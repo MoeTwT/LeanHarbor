@@ -19,7 +19,7 @@ import audit
 import checks
 import credentials
 import versions
-from harbor import LIMIT_RANGES, MIRROR_ROOT, REGISTRY, from_project, projects, read, update_pending
+from harbor import record, valid_duration, LIMIT_RANGES, MIRROR_ROOT, REGISTRY, from_project, projects, read, update_pending
 from journal import Journal, diagnostics
 
 STATIC = Path(__file__).with_name("web")
@@ -193,6 +193,33 @@ def report(run_id):
     return result
 
 
+def change_deadline(data):
+    entry = next((p for p in projects(REGISTRY) if p["id"] == data.get("id")), None)
+    if not entry:
+        raise ValueError("仓库已移除，请刷新页面")
+    worker = from_project(entry)
+    run = read(worker.result)
+    timing = run.get("timing")
+    if (run.get("state") != "RUNNING" or not timing or run["run_id"] != data.get("run_id")
+            or timing["revision"] != data.get("revision")):
+        raise ValueError("Run changed. Refresh and try again.")
+    total, cap = data.get("timeout_seconds"), data.get("replay_timeout_seconds")
+    if "replay_timeout_seconds" not in data or not valid_duration(total) or (cap is not None and not valid_duration(cap)):
+        raise ValueError("Use 60 to 604800 seconds.")
+    now = time.time()
+    if (timing["started"] + total < now + 10 or
+            (run["stage"] == "replay" and cap and timing["replay_started"] + cap < now + 10)):
+        raise ValueError("Leave at least 10 seconds remaining.")
+    path = REGISTRY.with_name(f"{worker.ident}.deadline.json")
+    previous = read(path)
+    revision = timing["revision"] + 1
+    if previous.get("run_id") == run["run_id"] and previous.get("revision") == revision:
+        raise ValueError("Awaiting verifier confirmation.")
+    record(path, "REQUESTED", run_id=run["run_id"], revision=revision,
+           timeout_seconds=total, replay_timeout_seconds=cap)
+    return dict(run_id=run["run_id"], revision=revision)
+
+
 def verifier_memory():
     sample = read(Path(os.getenv("REPORT_ROOT", "/reports")) / "verifier-memory.json")
     if not isinstance(sample, dict) or type(sample.get("timestamp")) is not int:
@@ -356,6 +383,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(401, {"error": "Authentication required"})
                 if self.path in ("/api/history/preview", "/api/history/clear"):
                     return self.history_cleanup(data)
+                if self.path == "/api/deadline":
+                    return self.respond(202, change_deadline(data))
                 if self.path == "/api/verify":
                     return self.respond(202, verify_request(data))
                 if self.path == "/api/check-updates":

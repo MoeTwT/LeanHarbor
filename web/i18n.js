@@ -24,6 +24,9 @@ languageButton.onclick = () => {
 };
 
 const labels = {
+  '调整本次时限':'Adjust time limits', '加 1 小时':'+1 hour', '加 4 小时':'+4 hours',
+  '仅影响本次验证，从各阶段原起点计时。':'Only this run changes. Each limit is measured from its original start.',
+  '应用到本次':'Apply to this run',
   '清空历史':'Clear history', '清空验证历史':'Clear verification history', '删除范围':'Scope',
   '当前筛选结果（所有分页）':'Filtered results (all pages)', '全部历史记录':'All history',
   '相关历史日志和报告也会删除。此操作无法撤销。':'This also deletes the associated historical logs and reports. This action cannot be undone.',
@@ -128,6 +131,10 @@ const errorsEn = {
   '附加检查补全解释器后超过 8192 字符':'Custom checks exceed 8192 characters after adding interpreters.'
 };
 const errorsZh = {
+  'Run changed. Refresh and try again.':'本轮已结束或设置已更新，请刷新。',
+  'Use 60 to 604800 seconds.':'时限范围为 60 至 604800 秒。',
+  'Leave at least 10 seconds remaining.':'调整后至少应剩余 10 秒。',
+  'Awaiting verifier confirmation.':'上一项调整正在等待验证器确认。',
   'Use a dashboard session without an API token':'请通过已登录的工作台清空历史，不能使用 API 令牌。',
   'Invalid history cleanup request':'清空请求无效，请重新预览。',
   'Invalid history filters':'筛选条件无效，请检查后重试。',

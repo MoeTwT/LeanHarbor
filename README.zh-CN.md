@@ -2,9 +2,11 @@
 
 [本地 Codex 接入](docs/CODEX.md) · [English](README.md) · [安全说明](SECURITY.md) · [Apache-2.0](LICENSE)
 
-在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v0.5.7 通过中英文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
+在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v0.5.8 通过中英文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
 
 ![两个示例仓库的验证结果及证明错误](docs/dashboard.png)
+
+在工作台选择「调整本次时限」，可在检出完成后修改当前验证的总超时和复检超时。快捷加时会同时延长已设置的两项时限。复检超时留空时沿用总时限。调整从原起点计算，以验证器确认生效为准，不改变后续任务。旧版运行中的任务不能在线加时。
 
 ## 查看版本与检查更新
 

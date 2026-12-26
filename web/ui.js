@@ -43,7 +43,7 @@ const problem = p => ['FAIL','ERROR','STALE'].includes(p.state);
 const badge = p => '<span class="badge '+esc(p.state)+'"><i></i>'+esc(names[p.state] || tr('未知','Unknown'))+'</span>';
 const short = sha => sha ? sha.slice(0,8) : '—';
 const fmt = sec => new Date(sec*1000).toLocaleTimeString(tr('zh-CN','en-GB'),{hourCycle:'h23'});
-const elapsed = sec => sec < 60 ? sec+tr(' 秒','s') : Math.floor(sec/60)+tr(' 分 ','m ')+sec%60+tr(' 秒','s');
+const elapsed = sec => sec >= 3600 ? Math.floor(sec/3600)+tr(' 小时 ','h ')+Math.floor(sec%3600/60)+tr(' 分 ','m ')+sec%60+tr(' 秒','s') : sec < 60 ? sec+tr(' 秒','s') : Math.floor(sec/60)+tr(' 分 ','m ')+sec%60+tr(' 秒','s');
 let rows=[], selected='', timer, sequence=0, editing='', toastTimer, raw='', rendered=null;
 const current = () => rows.find(p=>p.id===selected);
 const toggle = (el,on) => el.setAttribute('aria-pressed',String(on));
@@ -55,7 +55,7 @@ function toast(text) {
 function lock(message='') {
   resetHistory(); $('nav').hidden=true;
   clearTimeout(timer); sequence++; $('login').hidden=false; $('session').hidden=true;
-  document.querySelector('main').hidden=true; $('editor').close(); $('loginError').textContent=message;
+  document.querySelector('main').hidden=true; $('editor').close(); $('timeDialog').close(); $('loginError').textContent=message;
   rows=[]; selected=''; raw=''; rendered=null; $('logs').textContent='';
 }
 async function post(action, data={}) {
@@ -377,6 +377,68 @@ function renderVersions(p,now) {
     if(follow) log.scrollTop=log.scrollHeight;
   }
 }
+let timeEdit=null, waitingForTime=null, serverOffset=0;
+function renderLiveTime(p,now) {
+  const r=p.result, t=r.timing;
+  serverOffset=now-Date.now()/1000;
+  const waiting=waitingForTime?.id===p.id;
+  if(waiting) {
+    if(r.run_id!==waitingForTime.run_id || r.state!=='RUNNING' && t?.revision!==waitingForTime.revision) {
+      toast(tr('任务已结束，未确认调整','Run ended before confirmation'));
+      waitingForTime=null;
+    } else if(t?.revision>=waitingForTime.revision) {
+      toast(t.rejected?tr('时限过短，未应用','Not applied: too little time left'):tr('本次时限已生效','Time limits updated'));
+      waitingForTime=null;
+    }
+  }
+  $('liveTime').hidden=r.state!=='RUNNING'||!t||!r.limits;
+  if($('liveTime').hidden) return;
+  const pending=waitingForTime?.id===p.id;
+  $('adjustTime').disabled=pending;
+  if($('timeDialog').open && timeEdit?.id===p.id) previewTime();
+  $('timeLeft').textContent=pending?tr('等待验证器确认','Awaiting verifier confirmation'):
+    tr('本次总时限剩余 ','Run time left ')+elapsed(Math.max(0,Math.ceil(t.started+r.limits.timeout_seconds-now)));
+}
+function previewTime() {
+  const now=Date.now()/1000+serverOffset;
+  const total=timeEdit.started+Number($('runSeconds').value)-now;
+  const cap=Number($('replaySeconds').value);
+  const left=timeEdit.replaying && cap?Math.min(total,timeEdit.replay_started+cap-now):total;
+  $('timePreview').textContent=tr('调整后剩余约 ','Time left after change: ')+elapsed(Math.max(0,Math.floor(left)));
+}
+$('adjustTime').onclick=()=>{
+  const p=current(), r=p.result;
+  timeEdit={...r.timing,id:p.id,run_id:r.run_id,replaying:r.stage==='replay'};
+  $('timeSha').textContent=short(r.sha);
+  $('runSeconds').value=r.limits.timeout_seconds;
+  $('replaySeconds').value=r.limits.replay_timeout_seconds??'';
+  $('timeError').textContent='';
+  previewTime();
+  $('timeDialog').showModal();
+};
+$('timeForm').oninput=previewTime;
+for(const [id,seconds] of [['plusOne',3600],['plusFour',14400]]) {
+  $(id).onclick=()=>{
+    for(const field of ['runSeconds','replaySeconds']) {
+      if($(field).value) $(field).value=Math.min(604800,Number($(field).value)+seconds);
+    }
+    previewTime();
+  };
+}
+$('cancelTime').onclick=()=>$('timeDialog').close();
+$('timeForm').onsubmit=async e=>{
+  e.preventDefault();
+  const {id,run_id,revision}=timeEdit;
+  $('applyTime').disabled=true;
+  try {
+    const ack=await post('deadline',{id,run_id,revision,timeout_seconds:Number($('runSeconds').value),
+      replay_timeout_seconds:$('replaySeconds').value?Number($('replaySeconds').value):null});
+    waitingForTime={id,...ack};
+    $('timeDialog').close();
+    refresh();
+  } catch(err) { $('timeError').textContent=err.message; }
+  finally { $('applyTime').disabled=false; }
+};
 function renderDetail(p,data) {
   const r=p.result, s=p.source;
   $('info').innerHTML='<h2>'+esc(p.repo)+'</h2>'+badge(p);
@@ -386,6 +448,7 @@ function renderDetail(p,data) {
   const effective=p.state==='RUNNING' && checkerModes[r.leanchecker];
   const note=effective && effective!==policy?tr('（本次'+effective+'）',' (this run: '+effective+')'):'';
   $('meta').insertAdjacentHTML('beforeend','<span>'+tr('内核复检','Kernel replay')+' · '+esc(policy+note)+'</span>');
+  renderLiveTime(p,data.now);
   renderVersions(p,data.now);
   renderTransfer(p);
   renderAuditProgress($('auditProgress'),r,data.now);
