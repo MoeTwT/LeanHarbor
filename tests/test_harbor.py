@@ -12,6 +12,12 @@ from harbor import Harbor, fetch_mathlib, run
 
 
 class TestHarbor(unittest.TestCase):
+    def test_capture_while_streaming(self):
+        chunks = []
+        result = run("printf", "first\nsecond\n", capture=True, output=chunks.append)
+        self.assertEqual(result, "first\nsecond")
+        self.assertEqual("".join(chunks), "first\nsecond\n")
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -1,5 +1,11 @@
 # LeanHarbor milestones
 
+## LeanHarbor 1.0.1
+
+- Keep the MCP session responsive when a report contains malformed audit sections, diagnostic entries or statement changes. Report missing API capabilities as a client error.
+- Tighten CLI and MCP argument validation and remove ambiguous client type checks.
+- Fix an uninitialized output variable when a subprocess streams logs and captures output at the same time. Add regression tests for both paths.
+
 ## 1.0.0
 
 - Introduce the stable bearer API under `/api/v1/`, a capability endpoint, structured errors and an OpenAPI 3.1 contract available from About. Existing unversioned routes remain available.

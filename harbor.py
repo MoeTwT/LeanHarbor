@@ -140,7 +140,15 @@ def run(*command, cwd=None, capture=False, timeout=180, output=None, transfer=No
             if transfer and transfer.kind == "replay":
                 transfer.attach(proc.pid)
             if output:
-                stream(proc, timeout, output, master, transfer, live_deadline)
+                chunks = []
+
+                def emit(text):
+                    if capture:
+                        chunks.append(text)
+                    output(text)
+
+                stream(proc, timeout, emit, master, transfer, live_deadline)
+                out = "".join(chunks)
             else:
                 out, _ = proc.communicate(timeout=timeout)
         except BaseException:

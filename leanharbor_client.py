@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Required, TypedDict
 from urllib.parse import urlencode, urlsplit
 
-CLIENT_VERSION = "1.0.0"
+CLIENT_VERSION = "1.0.1"
 EXPORT_TYPES = {"html": "text/html", "md": "text/markdown", "json": "application/json",
                 "svg": "image/svg+xml"}
 INLINE_LIMIT = 64 * 1024
@@ -240,8 +240,10 @@ class Client:
         if self.api_version != "legacy" and self._capabilities is None:
             self._discover(15.0)
         if self.api_version == "legacy":
-            return dict(client_version=CLIENT_VERSION, api_version="legacy",
-                        version=self.about()["version"], features=None)
+            return {"client_version": CLIENT_VERSION, "api_version": "legacy",
+                    "version": self.about()["version"], "features": None}
+        if self._capabilities is None:
+            raise ClientError("Missing LeanHarbor API capabilities")
         return self._capabilities | {"client_version": CLIENT_VERSION}
 
     def api(self, path, body=None, timeout: float = 15.0, *, resolve_run=False, read_export=None):
@@ -403,7 +405,7 @@ class Client:
             checksum = response.getheader("X-Content-SHA256", "")
             if not re.fullmatch("[a-f0-9]{64}", checksum):
                 raise ClientError("Missing or invalid export SHA-256")
-            result = dict(id=run_id, format=format, redacted=redacted, sha256=checksum)
+            result = {"id": run_id, "format": format, "redacted": redacted, "sha256": checksum}
             if output is None:
                 data = response.read(INLINE_LIMIT + 1)
                 if len(data) > INLINE_LIMIT:
@@ -413,7 +415,7 @@ class Client:
                                       f"{flag} --output report.{format}")
                 if hashlib.sha256(data).hexdigest() != checksum:
                     raise ClientError("Export SHA-256 mismatch")
-                return result | dict(bytes=len(data), content=data.decode("utf-8"))
+                return result | {"bytes": len(data), "content": data.decode("utf-8")}
 
             # Publish only complete, verified files. A hard link refuses to replace
             # an existing file or symlink, even if it appears during the download.
@@ -435,7 +437,7 @@ class Client:
                     raise ClientError(f"Output already exists: {path}") from exc
                 except OSError as exc:
                     raise ClientError(f"Could not save export to {path}: {exc}") from exc
-            return result | dict(bytes=size, output=str(path))
+            return result | {"bytes": size, "output": str(path)}
 
         return self.api(f"export/{run_id}?{query}", timeout=60, read_export=receive)
 
@@ -445,26 +447,49 @@ class Client:
             raise ClientError("Report ID mismatch")
         if full:
             return report
-        log = report.get("log") or ""
+
+        def section(parent, key):
+            value = parent.get(key)
+            if value is None:
+                return {}
+            if not isinstance(value, dict):
+                raise ClientError(f"Invalid report section: {key}")
+            return value
+
+        log = report.get("log")
+        if log is None:
+            log = ""
+        if not isinstance(log, str):
+            raise ClientError("Invalid report log")
         report["log"] = log[-8192:]
         if len(log) > 8192:
             report["log_truncated"] = True
-        items = report.get("diagnostics") or []
+        items = report.get("diagnostics")
+        if items is None:
+            items = []
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise ClientError("Invalid report diagnostics")
         if len(items) > 40:
             report["diagnostics_truncated"] = True
             items = sorted(items, key=lambda item: item.get("level") != "error")[:40]
         report["diagnostics"] = items
-        if report.get("audit"):
-            report["audit"] = {k: v for k, v in report["audit"].items()
+        if audit := section(report, "audit"):
+            report["audit"] = {k: v for k, v in audit.items()
                                if k not in ("theorems", "modules", "statements")}
-            policy = report["audit"].get("policy") or {}
-            for change in (policy.get("guard") or {}).get("changes", []):
+            policy = section(audit, "policy")
+            changes = section(policy, "guard").get("changes", [])
+            if not isinstance(changes, list) or not all(isinstance(c, dict) for c in changes):
+                raise ClientError("Invalid report changes")
+            for change in changes:
                 for side in ("before", "after"):
-                    if change.get(side):
-                        change[side] = {"fingerprint": change[side].get("fingerprint")}
-            coverage = policy.get("coverage") or {}
+                    if snapshot := section(change, side):
+                        change[side] = {"fingerprint": snapshot.get("fingerprint")}
+            coverage = section(policy, "coverage")
             for key in ("missing", "ambiguous", "excluded", "missing_required"):
-                if len(coverage.get(key, [])) > 40:
+                entries = coverage.get(key, [])
+                if not isinstance(entries, list):
+                    raise ClientError(f"Invalid coverage list: {key}")
+                if len(entries) > 40:
                     coverage[key + "_count"] = len(coverage[key])
                     coverage[key] = coverage[key][:40]
                     coverage["truncated"] = True
@@ -561,7 +586,7 @@ class Client:
         sha = check_sha(sha)
         if mode is not None and mode not in MODES:
             raise ClientError("Unknown verification mode")
-        overrides = dict(mode=mode, targets=targets, fail_fast=fail_fast)
+        overrides = {"mode": mode, "targets": targets, "fail_fast": fail_fast}
         ticket = self.api("verify", {"repo": repo, "branch": branch, "sha": sha,
                                      **{k: v for k, v in overrides.items() if v is not None}})
         if check_sha(ticket["sha"]) != sha:
@@ -684,10 +709,10 @@ def execute(name, args, mcp=False):
         maximum = 86400 if key == "wait" and not mcp else rule.get("maximum", sys.maxsize)
         if type(value) is not kind:
             raise ClientError(f"Invalid {key}")
-        if kind is str and (not value or len(value) > rule.get("maxLength", sys.maxsize)
-                            or ("enum" in rule and value not in rule["enum"])):
+        if type(value) is str and (not value or len(value) > rule.get("maxLength", sys.maxsize)
+                                   or ("enum" in rule and value not in rule["enum"])):
             raise ClientError(f"Invalid {key}")
-        if kind is int and not rule.get("minimum", 0) <= value <= maximum:
+        if type(value) is int and not rule.get("minimum", 0) <= value <= maximum:
             raise ClientError(f"Invalid {key}")
     return getattr(Client(), name)(**args)
 

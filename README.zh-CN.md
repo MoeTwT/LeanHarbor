@@ -2,7 +2,7 @@
 
 [安装](#在-dsm-上安装) · [升级、备份与排查](docs/OPERATIONS.md#中文) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json) · [本地 Codex 接入](docs/CODEX.md) · [English](README.md) · [安全说明](SECURITY.md) · [Apache-2.0](LICENSE)
 
-在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v1.0.0 通过中英文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
+在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v1.0.1 通过中英文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
 
 ## 导出报告、只读分享与徽章
 
@@ -95,7 +95,7 @@
 
 **从源码构建**
 
-1. 在套件中心安装 **Container Manager**。从 GitHub [下载源码 ZIP](https://github.com/MoeTwT/LeanHarbor/archive/refs/tags/v1.0.0.zip)，用 File Station 解压到受限目录。找到同时包含 `docker-compose.yml`、`Dockerfile`、`web` 和 `secrets` 的那一层。
+1. 在套件中心安装 **Container Manager**。从 GitHub [下载源码 ZIP](https://github.com/MoeTwT/LeanHarbor/archive/refs/tags/v1.0.1.zip)，用 File Station 解压到受限目录。找到同时包含 `docker-compose.yml`、`Dockerfile`、`web` 和 `secrets` 的那一层。
 2. 在同一层把 `.env.example` 复制为 `.env`。填写下列配置，第一行等号后面填入自己的随机密码，第二行换成 NAS 的实际局域网 IPv4 地址。初次安装可以保留 `REPO=OWNER/REPO`，登录面板后再添加证明项目。
 
 ```dotenv
@@ -120,7 +120,7 @@ LEANCHECKER=auto
 
 ### 从旧版升级
 
-1.0.0 沿用 0.9.0 的 SQLite 架构 7。请按[操作手册](docs/OPERATIONS.md#中文)停机备份、升级三个服务并验收。务必保留原项目名、卷、凭据挂载和自定义资源限制。已有仓库清单即使为空也优先于初始环境变量。修改已保存的分支时请使用面板。
+1.0.1 沿用 0.9.0 的 SQLite 架构 7。请按[操作手册](docs/OPERATIONS.md#中文)停机备份、升级三个服务并验收。务必保留原项目名、卷、凭据挂载和自定义资源限制。已有仓库清单即使为空也优先于初始环境变量。修改已保存的分支时请使用面板。
 
 ### 管理仓库
 
