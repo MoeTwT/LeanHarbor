@@ -28,7 +28,7 @@
 </div></header>
 <section id="login" hidden>
  <img src="/harbor.svg" alt="" width="640" height="330">
- <form id="signin"><h1>登录 LeanHarbor <small>v1.0.1</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
+ <form id="signin"><h1>登录 LeanHarbor <small>v1.0.2</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
  <label>管理密码<input name="password" required type="password" placeholder="输入管理密码" autocomplete="current-password"></label>
  <div class="error" role="alert" id="loginError"></div>
  <button class="primary" data-icon="arrow">进入工作台</button></form>
@@ -204,7 +204,7 @@
   <strong id="clearCount" role="status"></strong>
   <p id="clearWarning">相关历史日志和报告也会删除。此操作无法撤销。</p>
  </div>
- <p id="clearKept">正在运行和排队的任务不受影响。工作台的最新状态、日志和缓存会保留。</p>
+ <p id="clearKept">同时清除对应的工作台状态和日志。运行中和排队的任务、证明基准及构建缓存会保留。</p>
  <p id="clearError" class="danger" role="alert" hidden></p>
  <div class="dialogFoot">
   <button id="cancelClear" class="outline" autofocus>取消</button>

@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 1.0.1](CHANGELOG.md) · [Quick start](#quick-start) · [Deployment, upgrades and recovery](docs/OPERATIONS.md#english) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json)
+[Version 1.0.2](CHANGELOG.md) · [Quick start](#quick-start) · [Deployment, upgrades and recovery](docs/OPERATIONS.md#english) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -59,9 +59,11 @@ Even a clean replay covers the selected targets only. Review the statement again
 1. Enter fully qualified main theorems and any definitions whose bodies matter, one per line (up to 32 of each). Before locking, an audit checks that these declarations exist with the expected kinds.
 2. Review the commit, statements and definitions in a passing history audit and select **Lock as baseline**. The registry volume keeps this snapshot across history cleanup. Unlock it in branch settings before replacing it. LeanHarbor compares structural kernel expressions for theorem types and selected definition types and bodies. Proof edits and binder renaming are fine. Equivalent reformulations can trigger changes, and indirectly referenced definitions are not automatically protected.
 3. Optionally enforce an allowlist on transitive axiom dependencies of main or all audited theorems. It starts with `propext`, `Classical.choice` and `Quot.sound`. An empty list permits none. You cannot allow `sorryAx`. Paths appear only when direct references establish them.
-4. Coverage defaults to reporting only. Require named modules or all in-scope sources to match compiled objects and audited modules unambiguously. The scan skips `.git`, `.lake` and the root `lakefile.lean`. Repository-relative patterns such as `Examples/**/*.lean` exclude sources without waiving required modules or axiom checks. Coverage does not measure kernel replay.
+4. Coverage defaults to reporting only. Require named modules or all in-scope sources to match compiled objects and audited modules unambiguously. The scan skips `.git`, `.lake` and each package’s `lakefile.lean`. In-repository path packages listed in `lake-manifest.json` contribute their own compiled modules to declaration checks and kernel replay. Ordinary checkouts retain local build outputs when package trees and root build configuration are unchanged. Protected checks still rebuild. Repository-relative patterns such as `Examples/**/*.lean` exclude sources without waiving required modules or axiom checks. Coverage does not measure kernel replay.
 
 Quick mode skips safeguards. Enforced audits clean project build outputs while retaining dependency caches, which can increase runtime. Violations stop before replay even outside strict mode, keep the report and skip automatic retries.
+
+Clearing history also removes matching dashboard results, logs and ticket lookups. The verifier cleans the corresponding report files. Active jobs, queued work, proof baselines and build caches are preserved.
 
 **Queue** lets you move a job to the top, move it up or down, cancel one job or clear waiting jobs. An active cancellation takes effect on verifier acknowledgement and prevents automatic retry. Scheduling changes apply at sync and preserve active runs and manual requests. `QUEUE_POLICY=all` checks every commit by default. `latest` supersedes older waiting automatic jobs. `hybrid` builds older queued commits in quick mode and applies the branch mode to the tip. `manual` continues syncing and drops waiting automatic jobs.
 
@@ -130,7 +132,7 @@ Scripts must exist at the checked-out revision. Use relative .sh or .py paths, s
 For the published amd64 image, use the [prebuilt deployment steps](docs/OPERATIONS.md#choose-a-deployment). To build from source, use Docker Compose v2 and the commands below. Each proof repository needs a root `lean-toolchain` and `lakefile.toml` or `lakefile.lean`. Pin the toolchain and commit `lake-manifest.json` for reproducible dependencies.
 
 ```sh
-git clone --branch v1.0.1 https://github.com/MoeTwT/LeanHarbor.git
+git clone --branch v1.0.2 https://github.com/MoeTwT/LeanHarbor.git
 cd LeanHarbor
 cp .env.example .env
 chmod 600 .env
@@ -189,7 +191,7 @@ Set a separate random `API_TOKEN` of at least 32 characters, expose the service 
 
 ## Upgrade from an older deployment
 
-Follow the [backup, upgrade and rollback procedure](docs/OPERATIONS.md#upgrade-and-restore). Version 1.0.1 keeps journal schema 7 from 0.9.0. Upgrade all three services together with the same project name, data volumes and credentials. Existing registries take precedence over the initial repository environment. Check status from the source Compose directory after upgrading.
+Follow the [backup, upgrade and rollback procedure](docs/OPERATIONS.md#upgrade-and-restore). Version 1.0.2 keeps journal schema 7 from 0.9.0. Upgrade all three services together with the same project name, data volumes and credentials. Existing registries take precedence over the initial repository environment. Check status from the source Compose directory after upgrading.
 
 ```sh
 docker compose exec -T verify python3 /opt/harbor.py status

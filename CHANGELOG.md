@@ -1,5 +1,11 @@
 # LeanHarbor milestones
 
+## LeanHarbor 1.0.2
+
+- Include compiled modules from repository-local Lake path packages in declaration audits, coverage and kernel replay. Reject duplicate compiled module names across packages.
+- Reuse unchanged local dependency builds during ordinary checkouts. Rebuild when dependency trees or project configuration change, and keep protected audits clean.
+- Hide cleared results and logs from the dashboard and MCP immediately. Deleted attempts and their tickets return 404. The verifier removes matching snapshot and log files without interrupting running or queued jobs.
+
 ## LeanHarbor 1.0.1
 
 - Keep the MCP session responsive when a report contains malformed audit sections, diagnostic entries or statement changes. Report missing API capabilities as a client error.

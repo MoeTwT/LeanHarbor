@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Required, TypedDict
 from urllib.parse import urlencode, urlsplit
 
-CLIENT_VERSION = "1.0.1"
+CLIENT_VERSION = "1.0.2"
 EXPORT_TYPES = {"html": "text/html", "md": "text/markdown", "json": "application/json",
                 "svg": "image/svg+xml"}
 INLINE_LIMIT = 64 * 1024

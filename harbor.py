@@ -14,6 +14,7 @@ import re
 import selectors
 import shlex
 import signal
+import sqlite3
 import subprocess as sp
 import tempfile
 import threading
@@ -29,6 +30,7 @@ import proof_guard
 import versions
 from replay_stats import container_memory
 from journal import Journal
+from lake_sources import path_packages
 from lean_diagnostics import diagnostics as parse_lean_log
 from transfer import Transfer
 
@@ -422,12 +424,27 @@ class Harbor:
         if run("git", "rev-parse", "FETCH_HEAD", cwd=self.work, capture=True) != sha:
             raise RuntimeError("Wrong commit fetched from mirror")
         git("checkout", "--quiet", "--detach", "--force", sha, cwd=self.work)
-        git("clean", "-ffdxq", "-e", "/.lake/", cwd=self.work)
-        if self.job_options["mode"] != "quick" and proof_guard.enforced(self.proof_settings):
-            # An old .olean can otherwise hide a source file dropped from the import graph.
-            # Only clean generated project outputs, preserving dependency caches.
+        protected = self.job_options["mode"] != "quick" and proof_guard.enforced(self.proof_settings)
+        packages = path_packages(self.work)
+        # Invalidate the whole local dependency graph if a package tree or the
+        # root toolchain/config changed. Never exempt arbitrary nested .lake dirs.
+        marker = self.work / ".git/leanharbor-path-inputs"
+        keep = ["-e", "/.lake/"]
+        key = ""
+        if packages and not protected:
+            paths = [p.relative_to(self.work).as_posix() for p in packages]
+            trees = run("git", "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", *paths,
+                        cwd=self.work, capture=True)
+            key = hashlib.sha256((cache_key(self.work) + trees).encode()).hexdigest()
+            if marker.is_file() and marker.read_text() == key:
+                for path in paths:
+                    if re.fullmatch(r"[\w./ -]+", path):
+                        keep.extend(["-e", f"/{path}/.lake/build/"])
+        git("clean", "-ffdxq", *keep, cwd=self.work)
+        marker.write_text(key)
+        if protected:
             git("clean", "-ffdxq", "--", ".lake/build", cwd=self.work)
-            if any((self.work / ".lake/build").rglob("*.olean")):
+            if any(any((root / ".lake/build").rglob("*.olean")) for root in [self.work, *packages]):
                 raise RuntimeError("Protected audits require a clean build without tracked .olean files")
         if not (self.work / "lean-toolchain").is_file():
             raise RuntimeError("Missing lean-toolchain at repository root")
@@ -812,8 +829,9 @@ class Harbor:
         self.started = int(time.time())
         clock = time.monotonic()
         self.first_error = None
-        self.logfile.write_text(f"→ {self.repo}  {self.branch}  {sha}\n")
-        self.stage("checkout")
+        with _snapshot_lock:
+            self.logfile.write_text(f"→ {self.repo}  {self.branch}  {sha}\n")
+            self.stage("checkout")
         log("START", self.repo, self.branch, sha, "attempt", self.attempts)
         original_work = self.work
         try:
@@ -908,6 +926,8 @@ class Harbor:
     def status(self):
         source = self.snapshot()
         result = read(self.result)
+        if not self.journal.has_run(self.ident, result.get("run_id")):
+            result = {"state": "WAIT", "sha": None}
         state = source["state"]
         pending = self.journal.pending(self.ident)
         if state == "SYNC":
@@ -1051,13 +1071,36 @@ def refresh_versions():
         time.sleep(2)
 
 
+# The web service mounts reports read-only. Only the verifier may unlink
+# snapshots. Serialize cleanup with the handover to the next job's log.
+_snapshot_lock = threading.Lock()
+
+
+def purge_cleared_reports(reports, journal):
+    for path in reports.glob("*.json"):
+        if not re.fullmatch("[0-9a-f]{20}", path.stem):
+            continue
+        with _snapshot_lock:
+            status = read(path)
+            rid = status.get("run_id") if isinstance(status, dict) else None
+            if (isinstance(rid, str) and re.fullmatch("[0-9a-f]{32}", rid)
+                    and not journal.has_run(path.stem, rid)):
+                path.with_suffix(".log").unlink(missing_ok=True)
+                path.unlink(missing_ok=True)
+
+
 def publish_memory(reports):
+    journal = Journal()
     # Shared reports are writable only by verify. Never sample the web cgroup.
     while True:
         try:
             record(reports / "verifier-memory.json", "LIVE", **container_memory())
         except OSError as exc:
             log("Verifier memory unavailable", type(exc).__name__)
+        try:
+            purge_cleared_reports(reports, journal)
+        except (OSError, sqlite3.Error) as exc:
+            log("Report cleanup deferred", type(exc).__name__)
         time.sleep(2)
 
 

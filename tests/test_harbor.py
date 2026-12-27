@@ -240,6 +240,32 @@ class TestHarbor(unittest.TestCase):
         self.assertNotEqual(other.mirror, self.h.mirror)
         self.assertNotEqual(other.work, self.h.work)
 
+    def test_checkout_preserves_only_unchanged_local_builds(self):
+        dep = self.remote / "vendor/Vend"
+        dep.mkdir(parents=True)
+        (dep / "Vend.lean").write_text("def test := 1")
+        (self.remote / "lake-manifest.json").write_text(json.dumps({
+            "packages": [{"type": "path", "dir": "vendor/Vend"}]}))
+        self.h.checkout(self.push())
+        obj = self.h.work / "vendor/Vend/.lake/build/lib/lean/Vend.olean"
+        obj.parent.mkdir(parents=True)
+        obj.touch()
+        junk = self.h.work / "other/.lake/build/junk"
+        junk.parent.mkdir(parents=True)
+        junk.touch()
+        self.h.checkout(self.push("by rfl"))
+        self.assertTrue(obj.exists())
+        self.assertFalse(junk.exists())
+        (dep / "Vend.lean").write_text("def test := 2")
+        sha = self.push()
+        self.h.checkout(sha)
+        self.assertFalse(obj.exists())
+        obj.parent.mkdir(parents=True, exist_ok=True)
+        obj.touch()
+        self.h.proof_settings["coverage_policy"] = "all"
+        self.h.checkout(sha)
+        self.assertFalse(obj.exists())
+
     def test_checkout_and_branch_selection(self):
         sha = self.push()
         self.h.checkout(sha)

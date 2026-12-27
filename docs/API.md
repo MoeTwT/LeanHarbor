@@ -1,4 +1,4 @@
-# LeanHarbor 1.0.1 HTTP API
+# LeanHarbor 1.0.2 HTTP API
 
 Set a random `API_TOKEN` in the NAS project and recreate the web container. Use a dedicated secret of at least 32 printable ASCII characters. Send it in the `Authorization: Bearer <token>` header over HTTPS. Use JSON for POST requests. Omitting the token leaves machine access disabled. Do not use a GitHub token. The [Codex client](CODEX.md) handles authentication and SHA validation.
 
@@ -20,7 +20,7 @@ curl --fail-with-body --silent --show-error --max-time 15 \
 ```json
 {
   "api_version": "1",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "features": ["queue", "theorems", "compare", "export", "verify", "resolve_run"],
   "report_schema": "leanharbor.report.v1",
   "openapi": "/api/v1/openapi.json"
@@ -168,7 +168,7 @@ For a running check, use `projects[].result.audit_progress` from `/api/v1/state`
 
 ## Dashboard-only history cleanup
 
-Dashboard sessions can preview all completed records matching the current filters across all pages. A confirmation token is bound to the session, filters and exact set of completed runs. The action removes historical logs, reports, resource settings and dependency snapshots for those attempts. Running and queued jobs, retry scheduling, branch settings, the latest workspace status and logs, and build caches are preserved. SQLite can reuse freed space internally. API tokens cannot clear history.
+Dashboard sessions can preview all completed records matching the current filters across all pages. A confirmation token is bound to the session, filters and exact set of completed runs. The action removes historical logs, reports, resource settings and dependency snapshots for those attempts. Deleted attempts immediately disappear from project snapshots and logs. Their request tickets return 404. The verifier removes corresponding snapshot and log files on its next cleanup cycle. Running and queued jobs, retry scheduling, branch settings, proof baselines and build caches are preserved. SQLite can reuse freed space internally. API tokens cannot clear history.
 
 ## Scheduling and checkpoints
 

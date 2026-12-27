@@ -137,10 +137,11 @@ class Journal:
             result = dict(row)
             if result["state"] == "REQUESTED":
                 result["state"] = "QUEUED"
-            elif result["state"] in ("PASS", "FAIL", "INTERRUPTED") and result["run_id"] is None:
-                # Keep the job's terminal state for scheduling, but a request
-                # can no longer be resolved to a report after history cleanup.
-                result.update(state="ERROR", error="Verification history was cleared")
+            elif result["run_id"] is None and (
+                    result["state"] in ("PASS", "FAIL", "INTERRUPTED") or
+                    result["error"] == "Verification history was cleared"):
+                # Retain scheduling state internally without exposing the old SHA.
+                return None
             return result
 
     def requested(self, project):
@@ -391,6 +392,13 @@ class Journal:
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         return where, values
 
+    def has_run(self, project, run_id):
+        if not isinstance(run_id, str) or not re.fullmatch("[0-9a-f]{32}", run_id):
+            return False
+        with self.db() as db:
+            return db.execute("SELECT 1 FROM runs WHERE project=? AND id=?",
+                              (project, run_id)).fetchone() is not None
+
     def clear_history(self, filters, key, token=None):
         """Preview completed runs or remove exactly the set previously confirmed."""
         if (not isinstance(filters, dict) or filters.keys() - {"repo", "branch", "state", "sha"}
@@ -415,7 +423,8 @@ class Journal:
                 return {"count": count, "token": digest.hexdigest()}
             if not hmac.compare_digest(token, digest.hexdigest()):
                 raise ValueError("History changed or confirmation expired. Preview again.")
-            db.execute("UPDATE jobs SET run_id=NULL WHERE run_id IN (SELECT id FROM selection)")
+            db.execute("""UPDATE jobs SET run_id=NULL,error='Verification history was cleared'
+                          WHERE run_id IN (SELECT id FROM selection)""")
             db.execute("DELETE FROM run_limits WHERE run_id IN (SELECT id FROM selection)")
             db.execute("DELETE FROM run_dependencies WHERE run_id IN (SELECT id FROM selection)")
             db.execute("DELETE FROM evidence WHERE run_id IN (SELECT id FROM selection)")

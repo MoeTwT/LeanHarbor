@@ -199,7 +199,7 @@ class TestDashboard(unittest.TestCase):
         self.request("check-updates", {}, code=401)
         self.login()
         with patch.object(dashboard, "MIRROR_ROOT", self.path.parent):
-            self.assertEqual(self.request("state")["about"]["version"], "1.0.1")
+            self.assertEqual(self.request("state")["about"]["version"], "1.0.2")
             self.request("check-updates", {}, code=403, csrf=False)
             self.request("check-updates", {}, code=202)
             self.assertTrue(self.request("state")["about"]["checking"])
@@ -294,6 +294,41 @@ class TestDashboard(unittest.TestCase):
         self.login()
         self.request("history/clear", preview | {"token": token}, code=400)
 
+    def test_cleared_snapshot_hidden_before_verifier_cleanup(self):
+        from harbor import purge_cleared_reports, record
+        from leanharbor_client import Client, ClientError
+
+        self.enterContext(patch.dict(os.environ, JOURNAL_ROOT=str(self.path.parent)))
+        self.enterContext(patch.object(dashboard, "API_TOKEN", "x"*40))
+        self.login()
+        self.request("add", {"repo": "Example/Proof"})
+        worker = dashboard.from_project(dashboard.projects(self.path)[0])
+        journal, sha = worker.journal, "a"*40
+        journal.publish(worker.ident, sha, "", [(sha, "first"), (sha, "next")], [])
+        rid = journal.claim(worker, sha)[0]
+        journal.finish(rid, "FAIL", 10, "old log", None, "failure")
+        record(worker.result, "FAIL", sha, run_id=rid, stage="replay", audit_progress={"idle": 123})
+        worker.logfile.write_text("old log")
+        client = Client(("http://127.0.0.1:" + str(self.server.server_port), dashboard.API_TOKEN))
+        endpoint = "state?id=" + worker.ident
+        self.assertEqual(client.api(endpoint)["log"], "old log")
+        self.assertEqual(client.projects()[0]["result"]["run_id"], rid)
+        token = self.request("history/preview", {"filters": {}})["token"]
+        self.request("history/clear", {"filters": {}, "token": token})
+        self.assertEqual(client.history()["total"], 0)
+        with self.assertRaises(ClientError):
+            client.report(rid)
+        self.assertEqual(client.projects()[0]["result"], {"state": "WAIT", "sha": None})
+        self.assertEqual(client.api(endpoint)["log"], "")
+        purge_cleared_reports(worker.result.parent, journal)
+        self.assertFalse(worker.result.exists())
+        self.assertFalse(worker.logfile.exists())
+        new = journal.claim(worker, sha)[0]
+        record(worker.result, "RUNNING", sha, run_id=new)
+        worker.logfile.write_text("current log")
+        purge_cleared_reports(worker.result.parent, journal)
+        self.assertEqual(client.api(endpoint)["log"], "current log")
+
     def test_history_clear_across_pages_preserves_live_work(self):
         self.enterContext(patch.dict(os.environ, JOURNAL_ROOT=str(self.path.parent)))
         self.login()
@@ -353,9 +388,7 @@ class TestDashboard(unittest.TestCase):
             db.execute("DROP TRIGGER abort_delete")
         self.request("history/clear", confirm)
         self.request("history/" + run, code=404)
-        result = self.request("requests/" + ticket)
-        self.assertIsNone(result["run_id"])
-        self.assertEqual(result["state"], "ERROR")
+        self.request("requests/" + ticket, code=404)
         journal.publish(worker.ident, sha, "g", [(sha, "Proof")], [])
         new_run, _, _ = journal.claim(worker, sha)
         journal.finish(new_run, "FAIL", 5, "log", None, "summary")
@@ -599,6 +632,14 @@ class TestDashboard(unittest.TestCase):
         log = self.path.parent / (first + ".log")
         log.write_text("x" * dashboard.MAX_LOG + "end")
         self.assertEqual(self.request("state?id=" + second)["log"], "")
+        # A bare log must never be returned without an existing matching run.
+        self.assertEqual(self.request("state?id=" + first)["log"], "")
+        from harbor import record
+        worker = dashboard.from_project({"repo": "Test/One"})
+        sha = "b" * 40
+        worker.journal.publish(first, sha, "", [(sha, "live")], [])
+        rid = worker.journal.claim(worker, sha)[0]
+        record(worker.result, "RUNNING", sha, run_id=rid)
         data = self.request("state?id=" + first)["log"]
         self.assertTrue(data.endswith("end"))
         self.assertEqual(len(data), dashboard.MAX_LOG)

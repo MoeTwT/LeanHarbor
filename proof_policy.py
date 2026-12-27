@@ -1,9 +1,10 @@
 """Per-branch checks on declarations and source coverage, independent of kernel replay."""
 from collections import defaultdict, deque
 from fnmatch import fnmatchcase
-import os
 from pathlib import Path
 import re
+
+from lake_sources import source_modules
 
 
 DEFAULTS = {
@@ -116,12 +117,6 @@ def _matches(parts, pattern):
 
 
 def _coverage(work, report, cfg, violations):
-    # Mirror audit._modules' longest-suffix match for Lake projects with a srcDir.
-    lib = work / ".lake/build/lib/lean"
-    if not lib.is_dir():
-        lib = lib.parent
-    objects = {p.relative_to(lib).with_suffix("").parts for p in lib.rglob("*.olean")
-               if p.is_file() and not p.is_symlink()}
     patterns = [p.split("/") for p in cfg["exclude_paths"].splitlines()]
     matches = defaultdict(list)
     missing, excluded, ambiguous = [], [], []
@@ -129,28 +124,15 @@ def _coverage(work, report, cfg, violations):
     confirmed = set()
     compiled = 0
 
-    def raise_error(exc):
-        raise exc  # An unreadable directory must not silently improve coverage.
-
-    for parent, dirs, files in os.walk(work, onerror=raise_error):
-        dirs[:] = [d for d in dirs if d not in {".lake", ".git"}]
-        for name in files:
-            if not name.endswith(".lean"):
-                continue
-            source = Path(parent) / name
-            path = source.relative_to(work)
-            rel = path.as_posix()
-            if rel == "lakefile.lean":
-                continue
-            ignored = any(_matches(path.parts, pattern) for pattern in patterns)
-            if ignored:
-                excluded.append(rel)
-            parts = path.with_suffix("").parts
-            match = next((parts[i:] for i in range(len(parts)) if parts[i:] in objects), None)
-            if match:
-                matches[".".join(match)].append(rel)
-            elif not ignored:
-                missing.append(rel)
+    for path, module in source_modules(work):
+        rel = path.as_posix()
+        ignored = any(_matches(path.parts, pattern) for pattern in patterns)
+        if ignored:
+            excluded.append(rel)
+        if module:
+            matches[module].append(rel)
+        elif not ignored:
+            missing.append(rel)
 
     skipped = set(excluded)
     for module, paths in matches.items():

@@ -473,8 +473,10 @@ def dashboard(selected):
                     items.sort(key=lambda d: d["level"] != "error")
                 trial.update(log=text, log_truncated=trial_clipped, diagnostics=items[:40])
         rows.append(row)
-        if worker.ident == selected:
-            selected_log, clipped = log_tail(worker.logfile)
+        if worker.ident == selected and (rid := result["result"].get("run_id")):
+            tail, truncated = log_tail(worker.logfile)
+            if read(worker.result).get("run_id") == rid and worker.journal.has_run(worker.ident, rid):
+                selected_log, clipped = tail, truncated
     about = versions.about(MIRROR_ROOT) | {"api_version": api_v1.VERSION, "checking": bool(update_pending(REGISTRY, MIRROR_ROOT))}
     return {"verifier_memory": memory, "projects": rows, "log": selected_log, "log_truncated": clipped, "now": int(time.time()), "metrics": metrics(), "about": about}
 

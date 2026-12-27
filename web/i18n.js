@@ -55,7 +55,7 @@ const labels = {
   '清空历史':'Clear history', '清空验证历史':'Clear verification history', '删除范围':'Scope',
   '当前筛选结果（所有分页）':'Filtered results (all pages)', '全部历史记录':'All history',
   '相关历史日志和报告也会删除。此操作无法撤销。':'This also deletes the associated historical logs and reports. This action cannot be undone.',
-  '正在运行和排队的任务不受影响。工作台的最新状态、日志和缓存会保留。':'Running and queued jobs will continue. The dashboard keeps the latest status, logs and caches.',
+  '同时清除对应的工作台状态和日志。运行中和排队的任务、证明基准及构建缓存会保留。':'Matching dashboard results and logs will also be cleared. Running and queued jobs, proof baselines and build caches are preserved.',
   '重新预览':'Preview again', '确认删除':'Delete records',
   '下载 OpenAPI 规范':'Download OpenAPI spec',
   '关于':'About', '关于 LeanHarbor':'About LeanHarbor',

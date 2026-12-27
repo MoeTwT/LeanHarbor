@@ -1391,6 +1391,7 @@ $('confirmClear').onclick=async()=>{
     clearPlan=null;
     $('clearDialog').close();
     if(deleted && comparing) setComparing(false);
+    if(deleted) refresh();
     toast(tr('已删除 '+deleted+' 条历史记录','Deleted '+deleted+(deleted===1?' record':' records')));
     scheduleHistory();
   } catch(err) {

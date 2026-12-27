@@ -28,3 +28,4 @@
 !docs/
 docs/*
 !docs/openapi.json
+!lake_sources.py

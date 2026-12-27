@@ -1,17 +1,17 @@
 """Inspect a trusted project's compiled Lean declarations and optionally replay them.
 
-Only the project modules in Lake's build directory are imported as roots. Lean's
+Compiled project and in-repository path package modules are imported as roots. Lean's
 own collectAxioms follows dependencies into imported libraries. This report is a
 diagnostic, not evidence that the project imported every intended source file.
 """
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 import time
 
+from lake_sources import source_modules
 from replay_stats import ReplayStats
 from theorem_lock import fingerprint_statements, read_fingerprints
 
@@ -208,26 +208,11 @@ def main (args : List String) : IO Unit := do
 
 
 def _module_sources(work):
-    """Ignore dependencies and orphaned objects from previously deleted files."""
-    lib = work / ".lake/build/lib/lean"
-    if not lib.is_dir():
-        lib = lib.parent
-    objects = {p.relative_to(lib).with_suffix("").parts for p in lib.rglob("*.olean")}
+    """Include compiled local packages and avoid ambiguous source links."""
     modules = {}
-    for parent, dirs, files in os.walk(work):
-        dirs[:] = [d for d in dirs if d not in {".lake", ".git"}]
-        for name in files:
-            if not name.endswith(".lean"):
-                continue
-            parts = (Path(parent) / name).relative_to(work).with_suffix("").parts
-            for i in range(len(parts)):
-                if parts[i:] in objects:
-                    mod = ".".join(parts[i:])
-                    source = Path(parent) / name
-                    # Avoid links when srcDir suffix matching has multiple candidates.
-                    modules[mod] = (None if mod in modules or source.is_symlink()
-                                    else source.relative_to(work).as_posix())
-                    break
+    for path, mod in source_modules(work):
+        if mod:
+            modules[mod] = None if mod in modules or (work / path).is_symlink() else path.as_posix()
     return modules
 
 
@@ -249,12 +234,17 @@ def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=N
     """Call check(*argv) in work, using the same timeout and logs as the build."""
     if mode not in ("yes", "no", "auto"):
         raise ValueError("Expected leanchecker mode auto, yes or no")
-    sources = _module_sources(work)
-    modules = sorted(sources)
-    report = dict(modules=modules, theorem_count=0, unfinished_count=0, axioms=[],
+    report = dict(modules=[], theorem_count=0, unfinished_count=0, axioms=[],
                   declared_axioms=[], unfinished_definitions=[], theorems=[],
                   leanchecker="disabled" if mode == "no" else "not_run",
                   ok=False, errors=[])
+    try:
+        sources = _module_sources(work)
+    except (OSError, TypeError, ValueError) as exc:
+        report["errors"].append(str(exc))
+        return report
+    modules = sorted(sources)
+    report["modules"] = modules
     if not modules:
         if policy_check:
             report["policy"] = policy_check(report)
