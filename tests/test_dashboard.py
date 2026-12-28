@@ -240,7 +240,7 @@ class TestDashboard(unittest.TestCase):
         self.request("check-updates", {}, code=401)
         self.login()
         with patch.object(dashboard, "MIRROR_ROOT", self.path.parent):
-            self.assertEqual(self.request("state")["about"]["version"], "1.1.3")
+            self.assertEqual(self.request("state")["about"]["version"], "1.1.4")
             self.request("check-updates", {}, code=403, csrf=False)
             self.request("check-updates", {}, code=202)
             self.assertTrue(self.request("state")["about"]["checking"])

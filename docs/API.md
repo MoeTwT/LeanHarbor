@@ -1,4 +1,4 @@
-# LeanHarbor 1.1.3 HTTP API
+# LeanHarbor 1.1.4 HTTP API
 
 Set a random `API_TOKEN` in the NAS project and recreate the web container. Use a dedicated secret of at least 32 printable ASCII characters. Send it in the `Authorization: Bearer <token>` header over HTTPS. Use JSON for POST requests. Omitting the token leaves machine access disabled. Do not use a GitHub token. The [Codex client](CODEX.md) handles authentication and SHA validation.
 
@@ -20,7 +20,7 @@ curl --fail-with-body --silent --show-error --max-time 15 \
 ```json
 {
   "api_version": "1",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "features": ["queue", "theorems", "compare", "export", "verify", "resolve_run", "resource_plan"],
   "report_schema": "leanharbor.report.v1",
   "openapi": "/api/v1/openapi.json"

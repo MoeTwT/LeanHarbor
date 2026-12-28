@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "LeanHarbor verification API",
-    "version": "1.1.3",
+    "version": "1.1.4",
     "description": "Stable bearer API for trusted Lean repositories. Ignore unknown response fields. Timestamps are Unix seconds and duration_ms is in milliseconds."
   },
   "servers": [

@@ -1,4 +1,4 @@
-# LeanHarbor 1.1.3 operations · 部署与维护
+# LeanHarbor 1.1.4 operations · 部署与维护
 
 [English](#english) · [简体中文](#中文) · [HTTP API](API.md) · [OpenAPI](openapi.json) · [MCP](CODEX.md)
 
@@ -25,7 +25,7 @@ The default bind is `127.0.0.1:8787`. To use this bind from another computer wit
 1. Record the Compose project name, file and directory, current image tag or source commit, actual volume names, bind mounts, branch settings and a known historical run ID. Record custom limits and roles. The sample verify limit is 8 GiB. Preserve any intentional override. Use the same project name with every command, adding `-p PROJECT` if it was set explicitly.
 2. Wait for active verification to finish. Stop all three services together, for example `docker compose -f compose.synology.yaml stop`. For a source build use `docker compose stop`. Avoid `down -v` and volume pruning.
 3. With writers stopped, take a consistent protected backup of the Compose file, `.env`, any legacy token directory and **all six volumes** below. Include the entire journal directory. Preserve numeric owners, permissions and ACLs. A NAS project folder backup alone may omit Docker-managed volumes. Inspect the mounted volumes in Container Manager or with `docker inspect --format '{{json .Mounts}}' CONTAINER`. Verify the backup can be read before proceeding.
-4. Merge updated settings into the existing project. For published images, set the common image to `lolipix/leanharbor:1.1.3` and run the commands above. For source builds, update the checkout to the matching version, run `docker compose config --quiet` and `docker compose up -d --build`. On DSM apply the updated project YAML and recreate web, sync and verify together. A restart alone retains the old container environment and resource limits.
+4. Merge updated settings into the existing project. For published images, set the common image to `lolipix/leanharbor:1.1.4` and run the commands above. For source builds, update the checkout to the matching version, run `docker compose config --quiet` and `docker compose up -d --build`. On DSM apply the updated project YAML and recreate web, sync and verify together. A restart alone retains the old container environment and resource limits.
 5. Run the acceptance checks below. For rollback, stop all services and retain a separate copy of the failed state. Restore the matching old configuration, image or source and pre-upgrade volume set while services are stopped. Start the previous deployment under its original project name. A restore loses newer runs and can reactivate previously valid links or credentials. Recheck revocations before restoring network access. Never run two deployments against the same writable volumes.
 
 | Volume | Contents |
@@ -85,7 +85,7 @@ Both keep shared toolchains, Git mirrors, reports, history, credentials and all 
 1. 记录原项目名、目录、镜像版本或源码提交、实际卷名、挂载、分支设置、历史运行 ID 和资源上限。示例的 verify 上限为 8 GiB，升级时保留自己的设置。命令行指定过项目名时，后续命令继续使用相同的 `-p PROJECT`。
 2. 等当前验证结束，在 Container Manager 停止整个项目，或执行 `docker compose -f compose.synology.yaml stop`。源码项目用 `docker compose stop`。不要使用 `down -v` 或清理数据卷。
 3. 停机期间一起备份 Compose、`.env`、旧版令牌目录和六个卷。包括 `journal` 的完整 SQLite 目录、`registry` 的分支和基线、`credentials` 的明文令牌、`mirror` 的 Git 镜像、`work` 的工具链及缓存、`reports` 的当前日志和状态。只备份项目文件夹可能遗漏命名卷。请核对容器挂载，保留数字属主、权限和 ACL，限制备份访问并确认可读取。
-4. 保留原项目名和卷。预构建部署将共用镜像改为 `lolipix/leanharbor:1.1.3`，拉取镜像并重新创建 web、sync、verify。源码部署更新源码后执行 `docker compose config --quiet` 和 `docker compose up -d --build`。仅重启容器不会应用新的环境变量或内存上限。
+4. 保留原项目名和卷。预构建部署将共用镜像改为 `lolipix/leanharbor:1.1.4`，拉取镜像并重新创建 web、sync、verify。源码部署更新源码后执行 `docker compose config --quiet` 和 `docker compose up -d --build`。仅重启容器不会应用新的环境变量或内存上限。
 5. 验收失败时，先停止三个服务并另存现场，再恢复升级前的镜像或源码、配置和同一时间点的所有卷。使用原项目名启动旧版，禁止两个项目共用同一套可写卷。还原会丢失备份之后的数据，也可能恢复先前撤销的分享或凭据。重新开放访问前先复查。
 
 **从 0.9.0 升级**　数据库仍为架构 7。旧版 `/api/` 机器接口继续保留，新接入建议使用 `/api/v1/`。原路径替换 MCP 客户端并重启宿主，默认自动选择接口版本。

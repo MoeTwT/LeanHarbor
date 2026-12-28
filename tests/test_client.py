@@ -101,7 +101,7 @@ class TestClient(unittest.TestCase):
         self.api.replies.update({name.replace("/api/", "/api/v1/"): reply
                                  for name, reply in self.api.replies.items() if not name.startswith("/api/v1/")})
         client = Client()
-        self.assertEqual(client.capabilities(), info | {"client_version": "1.1.3"})
+        self.assertEqual(client.capabilities(), info | {"client_version": "1.1.4"})
         self.assertEqual(client.verify("example/lean", "main", SHA, wait=3)["state"], "PASS")
         self.assertEqual([call[:2] for call in self.api.calls], [
             ("GET", "/api/v1/capabilities"), ("POST", "/api/v1/verify"),
@@ -137,7 +137,7 @@ class TestClient(unittest.TestCase):
         os.environ["LEANHARBOR_API_VERSION"] = "auto"
         self.api.replies["/api/state"]["about"] = {"version": "0.9.0"}
         client = Client()
-        self.assertEqual(client.capabilities(), dict(client_version="1.1.3", api_version="legacy",
+        self.assertEqual(client.capabilities(), dict(client_version="1.1.4", api_version="legacy",
                                                      version="0.9.0", features=None))
         client.verify("example/lean", "main", SHA)
         self.assertEqual([call[:2] for call in self.api.calls], [
@@ -652,7 +652,7 @@ class TestClient(unittest.TestCase):
 
     def test_about_mcp_and_older_server(self):
         old = json.loads(self.cli("about").stdout)
-        self.assertEqual(old["client_version"], "1.1.3")
+        self.assertEqual(old["client_version"], "1.1.4")
         self.assertIsNone(old["version"])
         self.assertIsNone(old["update_available"])
         about = {"version": "0.5.4", "latest": "0.5.3", "update_available": False,
@@ -662,7 +662,7 @@ class TestClient(unittest.TestCase):
                    "params": {"name": "leanharbor_about"}}
         response = json.loads(self.cli("mcp", payload=json.dumps(message) + "\n").stdout)["result"]
         self.assertFalse(response["isError"])
-        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "1.1.3"})
+        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "1.1.4"})
         self.assertEqual(self.api.calls, [("GET", "/api/state", {}, None)] * 2)
 
     def test_resources_cli_and_read_only_mcp(self):
@@ -862,7 +862,7 @@ class TestClient(unittest.TestCase):
         replies = [json.loads(line) for line in self.cli("mcp", payload=wire).stdout.splitlines()]
         self.assertEqual([x["id"] for x in replies], [1, 2, 3, 4, 5])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "1.1.3")
+        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "1.1.4")
         tools = {t["name"]: t for t in replies[1]["result"]["tools"]}
         self.assertEqual(len(tools), 13)
         resources = tools["leanharbor_resources"]
