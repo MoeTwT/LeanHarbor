@@ -1,5 +1,11 @@
 # LeanHarbor milestones
 
+## LeanHarbor 1.1.3
+
+- Scan disk usage on demand in the signed-in dashboard. Confirm cleanup across all target sets for the selected repository and branch, choosing between root `.lake/build` directories and complete checkouts with dependencies.
+- Block cleanup during verification. Keep shared toolchains, Git mirrors, reports, history, credentials and other projects and branches intact. The machine API and MCP cannot delete caches.
+- Upgrade web, sync and verify together. The verifier handles scans and cleanup with existing volume mounts.
+
 ## LeanHarbor 1.1.2
 
 - Run declaration batches in separate processes and split failed file imports while keeping transitive dependencies, axiom checks, declaration locks and requested kernel replay.

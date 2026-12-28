@@ -18,6 +18,7 @@ from urllib.parse import urlsplit, parse_qs
 
 import api_v1
 import audit
+import work_cache
 import checks
 import credentials
 import failure
@@ -729,6 +730,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.login(data)
                 if not api and not self.authenticated():
                     return self.respond(401, {"error": "Authentication required"})
+                if self.path == "/api/cache":
+                    if self.headers.get("Authorization"):
+                        return self.respond(403, {"error": "Dashboard session required"})
+                    worker = queue_worker(data.get("id"))
+                    key = hmac.digest(HISTORY_SECRET, self.session().encode(), "sha256")
+                    result = work_cache.dashboard(data, REGISTRY.parent, worker.result.parent, key)
+                    return self.respond(200, result)
                 if self.path in ("/api/history/preview", "/api/history/clear"):
                     return self.history_cleanup(data)
                 if self.path in ("/api/share", "/api/revoke"):

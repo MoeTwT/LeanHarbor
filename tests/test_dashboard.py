@@ -52,6 +52,40 @@ class TestDashboard(unittest.TestCase):
     def login(self):
         self.request("login", {"password": dashboard.PASSWORD})
 
+    def test_cache_is_session_only_and_executed_by_idle_verifier(self):
+        import work_cache
+        data = dict(id="0" * 20, action="scan")
+        self.request("cache", data, code=401)
+        self.login()
+        self.request("cache", data, csrf=False, code=403)
+        self.request("cache", data, code=400)
+        project = self.request("add", {"repo": "Example/Cache"})
+        data.update(id=project["id"])
+        self.token = "x" * 32
+        with patch.object(dashboard, "API_TOKEN", self.token):
+            self.request("cache", data, code=403)
+            self.request("v1/cache", data, code=404)
+        self.token = ""
+        self.assertEqual(self.request("cache", data)["state"], "offline")
+        base = self.path.parent
+        worker = work_cache.Worker(base, base, base / "data")
+        item = worker.root / data["id"] / ".lake/build"
+        item.mkdir(parents=True)
+        (item / "test.olean").write_bytes(b"test")
+        worker.poll([data["id"]])
+        dashboard.record(base / "verifier-memory.json", "LIVE", cache_epoch=worker.heartbeat())
+        scan = self.request("cache", data)
+        worker.poll([data["id"]])
+        result = self.request("cache", dict(data, action="status", request=scan["request"]))
+        self.assertEqual(result["state"], "ready")
+        self.assertGreater(result["usage"]["build"], 0)
+        job = self.request("cache", dict(data, action="clear", scope="build", token=result["token"]))
+        self.assertTrue(item.exists())
+        worker.poll([data["id"]])
+        self.assertFalse(item.exists())
+        self.assertEqual(self.request("cache", dict(data, action="status", request=job["request"]))["state"], "done")
+        self.assertTrue(self.path.is_file())
+
     def test_deadline_requires_session_and_current_run(self):
         self.request("deadline", {}, code=401)
         self.login()
@@ -206,7 +240,7 @@ class TestDashboard(unittest.TestCase):
         self.request("check-updates", {}, code=401)
         self.login()
         with patch.object(dashboard, "MIRROR_ROOT", self.path.parent):
-            self.assertEqual(self.request("state")["about"]["version"], "1.1.2")
+            self.assertEqual(self.request("state")["about"]["version"], "1.1.3")
             self.request("check-updates", {}, code=403, csrf=False)
             self.request("check-updates", {}, code=202)
             self.assertTrue(self.request("state")["about"]["checking"])

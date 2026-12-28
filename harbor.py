@@ -21,6 +21,7 @@ import threading
 import time
 
 import audit
+import work_cache
 import evidence
 import scheduling
 import resources
@@ -1232,12 +1233,12 @@ def purge_cleared_reports(reports, journal):
                 path.unlink(missing_ok=True)
 
 
-def publish_memory(reports):
+def publish_memory(reports, cache):
     journal = Journal()
     # Shared reports are writable only by verify. Never sample the web cgroup.
     while True:
         try:
-            record(reports / "verifier-memory.json", "LIVE", **container_memory())
+            record(reports / "verifier-memory.json", "LIVE", cache_epoch=cache.heartbeat(), **container_memory())
         except OSError as exc:
             log("Verifier memory unavailable", type(exc).__name__)
         try:
@@ -1252,16 +1253,27 @@ def serve(role):
         reports = Path(os.getenv("REPORT_ROOT", "/reports"))
         Journal().recover(reports)
         recover_trials(reports)
-        threading.Thread(target=publish_memory, args=(reports,), daemon=True).start()
+        cache = work_cache.Worker(REGISTRY.parent, reports)
+        threading.Thread(target=publish_memory, args=(reports, cache), daemon=True).start()
     elif role == "sync":
         threading.Thread(target=refresh_versions, daemon=True).start()
     scheduler = Scheduler(role)
     log("Starting", role)
     while True:
         try:
-            if scheduler.tick(projects()):
+            entries = projects()
+            if role == "verify":
+                try:
+                    cache.poll(from_project(entry).ident for entry in entries)
+                except OSError as exc:
+                    log("Cache management unavailable", type(exc).__name__)
+            if scheduler.tick(entries):
+                if role == "verify":
+                    cache.invalidate()
                 continue
         except Exception as exc:
+            if role == "verify":
+                cache.invalidate()
             log(role, "ERROR", exc)
         time.sleep(2)
 

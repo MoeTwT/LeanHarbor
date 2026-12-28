@@ -28,7 +28,7 @@
 </div></header>
 <section id="login" hidden>
  <img src="/harbor.svg" alt="" width="640" height="330">
- <form id="signin"><h1>登录 LeanHarbor <small>v1.1.2</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
+ <form id="signin"><h1>登录 LeanHarbor <small>v1.1.3</small></h1><p>管理 Lean 4 仓库，查看验证进度和日志。</p>
  <label>管理密码<input name="password" required type="password" placeholder="输入管理密码" autocomplete="current-password"></label>
  <div class="error" role="alert" id="loginError"></div>
  <button class="primary" data-icon="arrow">进入工作台</button></form>
@@ -46,7 +46,9 @@
   </aside>
   <section class="card" id="detail">
    <div class="detailHead"><div id="info"></div>
-    <div class="actions"><button id="branchHistory" class="plain" data-icon="history">查看历史</button><button id="openQueue" class="plain" data-icon="queue" aria-haspopup="dialog">队列</button><button id="run" aria-haspopup="dialog" class="outline" data-icon="play">立即验证</button>
+    <div class="actions"><button id="branchHistory" class="plain" data-icon="history">查看历史</button><button id="openQueue" class="plain" data-icon="queue" aria-haspopup="dialog">队列</button>
+     <button id="openCache" class="plain" data-icon="storage" aria-haspopup="dialog">缓存</button>
+     <button id="run" aria-haspopup="dialog" class="outline" data-icon="play">立即验证</button>
      <button class="plain" id="edit" title="编辑仓库" aria-label="编辑仓库" data-icon="settings"></button></div>
    </div>
    <div id="meta"></div>
@@ -301,6 +303,58 @@
  <div class="error" role="alert" id="startError"></div>
  <div class="dialogFoot"><button type="button" id="cancelRunDialog" class="outline">取消</button><button class="primary" id="submitRun" data-icon="play">加入队列</button></div>
 </form></dialog>
+<dialog id="cacheDialog" aria-labelledby="cacheTitle" aria-describedby="cacheIdentity">
+ <div class="dialogHead">
+  <h2 id="cacheTitle">项目缓存</h2>
+  <button id="refreshCache" class="plain" data-icon="refresh" hidden>重新扫描</button>
+  <button id="closeCache" class="plain" data-icon="close" aria-label="关闭缓存管理" autofocus></button>
+ </div>
+ <div id="cacheIdentity">
+  <strong data-icon="repo"><bdi id="cacheRepo"></bdi></strong>
+  <span data-icon="branch"><bdi id="cacheBranch"></bdi></span>
+ </div>
+ <p id="cacheStatus" role="status" aria-atomic="true"></p>
+ <div id="cacheUsage" hidden>
+  <div class="cacheOverview">
+   <div class="cacheSummary">
+    <span>分支总占用</span><strong id="cacheTotal"></strong>
+    <span><span>工作目录</span> · <b id="cacheVariants"></b></span>
+   </div>
+   <svg id="cacheBar" width="100%" height="8" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
+    <rect width="0" height="8"></rect><rect width="0" height="8"></rect><rect width="0" height="8"></rect>
+   </svg>
+   <dl class="cacheBreakdown">
+    <div><dt>编译产物</dt><dd id="cacheBuild"></dd></div>
+    <div><dt>项目依赖</dt><dd id="cacheDependencies"></dd></div>
+    <div><dt>源码及其他</dt><dd id="cacheOther"></dd></div>
+   </dl>
+  </div>
+  <dl class="cacheStorage">
+   <div><dt>共享工具链（另计）</dt><dd id="cacheToolchains"></dd></div>
+   <div><dt>磁盘可用 / 总容量</dt><dd><span id="cacheFree"></span> / <span id="cacheCapacity"></span></dd></div>
+  </dl>
+  <button id="clearBuildCache" class="cacheAction" disabled>
+   <span><b>清理编译产物</b><small>保留工作副本和依赖，下次验证时重新编译。</small></span>
+   <span data-icon="next"></span>
+  </button>
+  <button id="clearProjectCache" class="cacheAction" disabled>
+   <span><b>清理全部项目缓存</b><small>移除此分支所有目标的工作副本、依赖和编译产物。</small></span>
+   <span data-icon="next"></span>
+  </button>
+ </div>
+ <div id="cacheConfirmation" hidden>
+  <div class="clearNotice">
+   <strong id="cacheScope"></strong>
+   <p id="cacheWarning"></p>
+   <p><span>预计释放</span> <b id="cacheEstimate"></b></p>
+  </div>
+  <p>共享工具链、镜像、凭据和验证报告都会保留。</p>
+  <div class="dialogFoot">
+   <button id="cancelCacheClear" class="outline">取消</button>
+   <button id="confirmCacheClear" disabled>确认清理</button>
+  </div>
+ </div>
+</dialog>
 <dialog id="queueDialog" aria-labelledby="queueTitle">
  <div class="dialogHead"><h2 id="queueTitle">验证队列</h2><button class="plain" id="closeQueue" data-icon="close" aria-label="关闭队列" autofocus></button></div>
  <p id="queueBranch"></p>

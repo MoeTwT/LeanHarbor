@@ -303,8 +303,8 @@ form p,.error:not(:empty){margin-top:16px}
 #clearCriteria b{font-weight:550;color:var(--ink)}
 .clearNotice{margin:16px 0;border-radius:9px;padding:13px;background:var(--delete-bg);color:var(--delete-ink)}
 .clearNotice p{color:inherit;margin-top:4px}
-#confirmClear{background:#b63838;color:white}
-#confirmClear:hover:not(:disabled){background:#9b2929}
+#confirmClear,#confirmCacheClear{background:#b63838;color:white}
+#confirmClear:hover:not(:disabled),#confirmCacheClear:hover:not(:disabled){background:#9b2929}
 #clearDialog .dialogFoot{flex-wrap:wrap}
 .heading #clearHistory:hover{background:var(--delete-bg)}
 .historyCard{margin-bottom:36px;overflow:hidden}
@@ -578,7 +578,56 @@ form p,.error:not(:empty){margin-top:16px}
  #runForm .dialogFoot{flex-wrap:wrap}
 }
 @media(max-width:410px){
- #detail .detailHead .actions :is(#openQueue,#branchHistory,#run) svg{display:none}
+ #detail .detailHead .actions :is(#openQueue,#branchHistory,#openCache,#run) svg{display:none}
+}
+
+/* Verifier storage for the selected repository and branch. */
+#cacheDialog{width:min(520px,94vw);max-height:92dvh;padding:clamp(14px,4vw,23px);overflow:auto;overscroll-behavior:contain;font-variant-numeric:tabular-nums}
+#cacheDialog .dialogHead{gap:4px}
+#cacheTitle{margin-right:auto}
+#cacheIdentity,#cacheIdentity>*,.cacheSummary,#cacheDialog dl div,.cacheAction{display:flex;align-items:center;gap:6px}
+#cacheIdentity{flex-wrap:wrap;gap:4px 16px;margin-top:7px;color:var(--muted);font-size:13px}
+#cacheIdentity strong{color:var(--ink)}
+#cacheIdentity bdi{overflow-wrap:anywhere}
+#cacheIdentity svg{width:15px}
+#cacheStatus:not(:empty){margin-top:16px;padding:10px 12px;background:var(--progress-bg);color:var(--progress-ink);border-radius:8px}
+#cacheStatus[data-state=done]{background:var(--tint);color:var(--selected-ink)}
+#cacheStatus.warning:not(:empty){background:var(--warning-bg);color:var(--warning-text)}
+#cacheDialog dl{margin:0}
+#cacheDialog dl div,.cacheAction{justify-content:space-between}
+#cacheDialog dl div,.cacheSummary{flex-wrap:wrap}
+#cacheDialog dd{margin:0;font-weight:600;color:var(--ink)}
+.cacheOverview{margin-top:15px;padding:12px 15px;background:var(--subtle);border:1px solid var(--line);border-radius:10px;font-size:13px;color:var(--muted)}
+.cacheSummary strong{color:var(--ink);font-size:21px;letter-spacing:-.4px}
+.cacheSummary>span:last-child{margin-left:auto}
+#cacheBar{display:block;margin:9px 0 11px;border-radius:6px;overflow:hidden;background:var(--meter-bg)}
+#cacheBar rect:nth-child(1){fill:var(--meter)}
+#cacheBar rect:nth-child(2){fill:var(--bar)}
+#cacheBar rect:nth-child(3){fill:var(--inactive)}
+.cacheBreakdown{display:grid;gap:4px}
+.cacheBreakdown dt:before{content:'';display:inline-block;margin-right:7px;background:var(--meter);width:8px;height:8px;border-radius:2px}
+.cacheBreakdown div:nth-child(2) dt:before{background:var(--bar)}
+.cacheBreakdown div:nth-child(3) dt:before{background:var(--inactive)}
+.cacheStorage{padding:13px 3px;color:var(--muted);font-size:13px;display:grid;gap:5px}
+.cacheAction{width:100%;text-align:left;white-space:normal;padding:12px 4px;border-top:1px solid var(--line);border-radius:0;gap:10px}
+.cacheAction small{display:block;margin-top:2px;font-weight:400}
+.cacheAction>span:last-child{display:flex;color:var(--muted)}
+.cacheAction:disabled:hover{background:none}
+#clearProjectCache b{color:var(--danger)}
+#cacheConfirmation .dialogFoot{flex-wrap:wrap}
+#cacheConfirmation .clearNotice p:last-child{margin-top:10px}
+#cacheEstimate{font-size:16px}
+@media(max-width:475px){
+ #cacheDialog{max-height:94dvh}
+ #cacheDialog .plain{padding:9px 7px}
+ .cacheOverview{padding:10px}
+ .cacheSummary strong{font-size:18px}
+ .cacheStorage div{row-gap:1px}
+ #detail .detailHead .actions{width:100%;justify-content:space-between}
+ #detail .detailHead .actions :is(#openQueue,#branchHistory,#openCache,#run) svg{display:none}
+}
+@media(max-width:375px){
+ #detail .detailHead .actions button{font-size:12px;padding-inline:4px}
 }
 
 /* Failure evidence and Lean diagnostics */

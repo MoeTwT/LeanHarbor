@@ -47,3 +47,50 @@ assert b'runMode' in get("/ui.js")
 assert json.loads(get("/api/queue?id=" + state["projects"][0]["id"])) == {"jobs": []}
 print("LeanHarbor", sys.argv[1], "dashboard OK")
 PY
+
+# Exercise the real verifier loop on disposable fixtures. No actual repository is fetched.
+"$engine" exec -d "$name" python3 /opt/harbor.py verify
+"$engine" exec -i "$name" python3 - <<'PY'
+from http.cookiejar import CookieJar
+import json, os, time, urllib.request
+from pathlib import Path
+
+client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
+def api(path, data=None):
+    body = None if data is None else json.dumps(data).encode()
+    req = urllib.request.Request("http://127.0.0.1:8787/api/" + path, body,
+                                 {"Content-Type": "application/json", "X-LeanHarbor": "1"})
+    with client.open(req, timeout=5) as response:
+        return json.load(response)
+
+api("login", {"password": os.environ["WEB_PASSWORD"]})
+ident = api("state")["projects"][0]["id"]
+def cache(action, **kwargs):
+    return api("cache", dict(id=ident, action=action, **kwargs))
+
+def wait(job):
+    for _ in range(100):
+        result = cache("status", request=job["request"])
+        if result["state"] not in ("pending", "scanning", "clearing"):
+            return result
+        time.sleep(.25)
+    raise AssertionError("Cache job failed to finish")
+
+root = Path("/data") / ident
+build = root / ".lake/build"
+build.mkdir(parents=True)
+(build / "fixture.olean").write_bytes(b"x" * 8192)
+(root / "fixture.lean").write_text("example : True := trivial")
+for _ in range(60):
+    job = cache("scan")
+    if job["state"] == "pending":
+        break
+    time.sleep(.25)
+preview = wait(job)
+assert preview["state"] == "ready" and preview["usage"]["build"] > 0
+cleared = wait(cache("clear", token=preview["token"], scope="build"))
+assert cleared["state"] == "done" and not build.exists() and (root / "fixture.lean").exists()
+done = wait(cache("clear", token=cleared["token"], scope="project"))
+assert done["state"] == "done" and done["usage"]["total"] == 0 and not root.exists()
+print("Project cache scan and both cleanup scopes OK")
+PY

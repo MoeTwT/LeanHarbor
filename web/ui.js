@@ -5,6 +5,7 @@ const icons = {
   swap:'M4 8h16l-4-4M20 16H4l4 4',
   lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
   queue:'M9 5h12M9 12h12M9 19h12M3 5h1m-1 7h1m-1 7h1',
+  storage:'M3 13 6 4h12l3 9v7H3zM3 13h18M15 16.5h.1m2.9 0h.1',
   top:'M4 4h16M12 21V8m-6 6 6-6 6 6', up:'M12 21V4m-7 7 7-7 7 7',
   external:'M5 19 19 5M6 5h13v13',
   about:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5m0-9v.5',
@@ -62,6 +63,7 @@ function toast(text) {
   clearTimeout(toastTimer); toastTimer=setTimeout(()=>$('toast').hidden=true,2800);
 }
 function lock(message='') {
+  closeCache();
   $('queueDialog').close(); $('runDialog').close();
   resetHistory(); $('nav').hidden=true;
   clearTimeout(timer); sequence++; $('login').hidden=false; $('session').hidden=true;
@@ -70,8 +72,8 @@ function lock(message='') {
   delete $('logs')._original;
   delete $('logs')._warningKey;
 }
-async function post(action, data={}) {
-  const res=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-LeanHarbor':'1'},body:JSON.stringify(data)});
+async function post(action, data={}, signal) {
+  const res=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-LeanHarbor':'1'},body:JSON.stringify(data),signal});
   const result=await res.json();
   if(res.status===401 && action!=='login') lock(tr('登录已过期，请重新登录','Session expired. Sign in again.'));
   if(!res.ok) throw Error(localizeError(result.error) || tr('请求失败，请重试','Request failed. Please try again.'));
@@ -88,6 +90,7 @@ async function refresh() {
     $('nav').hidden=false; $('login').hidden=true; $('session').hidden=false; document.querySelector('main').hidden=false;
     $('online').innerHTML='<i></i> '+tr('实时更新','Live'); $('online').className='';
     rows=data.projects;
+    if(cacheView && !cacheCurrent(cacheView)) closeCache();
     if(rows.length && !current()) { select(rows[0].id); return; }
     $('updated').textContent=tr('每 2 秒刷新 · 更新于 ','Refreshes every 2 seconds · Updated ')+fmt(data.now);
     $('empty').hidden=!!rows.length; $('layout').hidden=!rows.length;
@@ -106,6 +109,7 @@ async function refresh() {
   }
 }
 function select(id) {
+  if(id!==selected) closeCache();
   if(id!==selected) $('dependencies').open=false;
   selected=id; rendered=null; raw=''; $('logs').textContent=tr('读取日志…','Loading logs…');
   toggle($('errors'),false); toggle($('follow'),true);
@@ -1013,6 +1017,141 @@ $('runForm').onsubmit=async e=>{
     toast(tr('已加入验证队列','Added to the verification queue'));
   } catch(err) { $('startError').textContent=err.message; }
   finally { $('submitRun').disabled=false; }
+};
+
+// Bind a preview to one dialog, branch and request. A late poll cannot authorize a new cleanup.
+let cacheView=null;
+function cacheCurrent(view) {
+  const p=current();
+  return !!view && view===cacheView && $('cacheDialog').open && !$('session').hidden &&
+    p?.id===view.id && p.repo===view.repo && p.branch===view.branch;
+}
+function closeCache() {
+  clearTimeout(cacheView?.timer);
+  cacheView=null;
+  if($('cacheDialog').open) $('cacheDialog').close();
+}
+function cacheStatus(state,message,retry=false) {
+  const status=$('cacheStatus');
+  status.dataset.state=state;
+  status.classList.toggle('warning',retry);
+  status.textContent=message;
+  status.hidden=false;
+  $('refreshCache').hidden=!retry && state!=='ready' && state!=='done';
+  $('cacheUsage').hidden=true;
+  $('cacheConfirmation').hidden=true;
+  $('clearBuildCache').disabled=$('clearProjectCache').disabled=$('confirmCacheClear').disabled=true;
+}
+function cacheFailure(state) {
+  const errors={
+    busy:tr('验证器正忙，请稍后重新扫描。','The verifier is busy. Rescan in a moment.'),
+    offline:tr('验证器已离线，恢复连接后请重新扫描。','The verifier is offline. Rescan once it reconnects.'),
+    stale:tr('缓存预览已失效，请重新扫描。','The cache preview has expired. Rescan before clearing.'),
+    error:tr('无法确认缓存状态，请重新扫描。','Could not verify the current cache state. Rescan to try again.')
+  };
+  cacheStatus(state,errors[state],true);
+}
+function showCacheUsage(view,{state,usage,token,freed}) {
+  const bytes=['total','build','dependencies','other','toolchains','free','capacity'];
+  const valid=n=>Number.isSafeInteger(n) && n>=0;
+  if(!usage || !bytes.every(key=>valid(usage[key])) || !valid(usage.variants) ||
+     usage.build>usage.total || usage.free>usage.capacity || typeof token!=='string' || !token)
+    return cacheFailure('error');
+  const result=valid(freed)?tr('已清理 ','Cleared ')+byteSize(freed):tr('已完成清理。','Cleanup complete.');
+  cacheStatus(state,state==='done'?result:usage.total?'':tr('此分支没有可清理的缓存。','This branch has no cache to clear.'));
+  for(const key of bytes) $('cache'+key[0].toUpperCase()+key.slice(1)).textContent=byteSize(usage[key]);
+  $('cacheVariants').textContent=usage.variants;
+  let offset=0;
+  const parts=$('cacheBar').children;
+  [usage.build,usage.dependencies,usage.other].forEach((value,i)=>{
+    const width=usage.total?100*value/usage.total:0;
+    parts[i].setAttribute('x',offset);
+    parts[i].setAttribute('width',width);
+    offset+=width;
+  });
+  view.usage=usage;
+  view.token=token;
+  $('clearBuildCache').disabled=!usage.build;
+  $('clearProjectCache').disabled=!usage.total;
+  $('cacheUsage').hidden=false;
+}
+async function requestCache(view,params) {
+  if(!cacheCurrent(view)) return;
+  try {
+    const data=await post('cache',{id:view.id,...params},AbortSignal.timeout(15000));
+    if(!cacheCurrent(view)) return;
+    const state=data.state;
+    if(['busy','offline','stale','error'].includes(state)) return cacheFailure(state);
+    if(view.request && data.request!==view.request) return cacheFailure('stale');
+    if(!view.request) {
+      if(state!=='pending' || typeof data.request!=='string' || !/^[a-f0-9]{32}$/.test(data.request))
+        return cacheFailure('error');
+      view.request=data.request;
+    }
+    if(state===(view.clearing?'done':'ready')) return showCacheUsage(view,data);
+    if(!['pending','scanning','clearing'].includes(state)) return cacheFailure('error');
+    const waiting=view.clearing?
+      tr('正在清理，关闭窗口不会取消操作。','Clearing cache. Closing this window will not cancel cleanup.'):
+      tr('正在统计磁盘占用…','Measuring disk usage…');
+    cacheStatus(state,waiting);
+    view.timer=setTimeout(()=>requestCache(view,{action:'status',request:view.request}),2000);
+  } catch {
+    if(cacheCurrent(view)) cacheFailure('error');
+  }
+}
+function startCache(params) {
+  const {id,repo,branch}=current();
+  clearTimeout(cacheView?.timer);
+  const view=cacheView={id,repo,branch,clearing:params.action==='clear'};
+  cacheStatus('pending',view.clearing?tr('正在提交清理请求…','Requesting cleanup…'):tr('正在请求扫描…','Requesting a scan…'));
+  $('cacheDialog').scrollTop=0;
+  requestCache(view,params);
+}
+$('openCache').onclick=()=>{
+  const p=current();
+  if(!p || $('session').hidden || $('cacheDialog').open) return;
+  $('cacheRepo').textContent=p.repo;
+  $('cacheBranch').textContent=p.branch;
+  $('cacheDialog').showModal();
+  startCache({action:'scan'});
+};
+$('closeCache').onclick=closeCache;
+$('cacheDialog').onclose=()=>{ if(!$('cacheDialog').open) closeCache(); };
+$('refreshCache').onclick=()=>{
+  if(cacheCurrent(cacheView) && !$('refreshCache').hidden) startCache({action:'scan'});
+};
+function previewCacheClear(scope) {
+  const view=cacheView, build=scope==='build';
+  if(!cacheCurrent(view) || !view.token || $('cacheUsage').hidden) return;
+  const estimate=build?view.usage.build:view.usage.total;
+  if(!estimate) return;
+  view.scope=scope;
+  $('cacheScope').textContent=build?tr('清理编译产物？','Clear build outputs?'):tr('清理全部项目缓存？','Clear all project cache?');
+  $('cacheWarning').textContent=build?
+    tr('只删除此分支所有目标根目录下的 .lake/build。下次验证时将重新编译。',
+       'Only the root .lake/build directory of each target on this branch will be removed. The next run will rebuild the project.'):
+    tr('将删除此分支所有目标的工作副本、依赖和编译产物。下次验证需要重新下载并构建。',
+       'All checkouts, dependencies and build outputs for this branch will be removed. The next run will download and rebuild them.');
+  $('cacheEstimate').textContent=byteSize(estimate);
+  $('cacheUsage').hidden=$('cacheStatus').hidden=$('refreshCache').hidden=true;
+  $('cacheConfirmation').hidden=$('confirmCacheClear').disabled=false;
+  $('cacheDialog').scrollTop=0;
+  $('cancelCacheClear').focus();
+}
+$('clearBuildCache').onclick=()=>previewCacheClear('build');
+$('clearProjectCache').onclick=()=>previewCacheClear('project');
+$('cancelCacheClear').onclick=()=>{
+  if(!cacheCurrent(cacheView) || !cacheView.scope) return;
+  const build=cacheView.scope==='build';
+  delete cacheView.scope;
+  $('cacheConfirmation').hidden=$('confirmCacheClear').disabled=true;
+  $('cacheUsage').hidden=$('cacheStatus').hidden=$('refreshCache').hidden=false;
+  $(build?'clearBuildCache':'clearProjectCache').focus();
+};
+$('confirmCacheClear').onclick=()=>{
+  const view=cacheView;
+  if(!cacheCurrent(view) || !view.token || !view.scope || $('cacheConfirmation').hidden || $('confirmCacheClear').disabled) return;
+  startCache({action:'clear',scope:view.scope,token:view.token});
 };
 
 let queueProject, queueTimer, queueVersion=0, queueRows=[], queueBusy=false, queueHTML='';

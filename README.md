@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 1.1.2](CHANGELOG.md) · [Quick start](#quick-start) · [Deployment, upgrades and recovery](docs/OPERATIONS.md#english) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json)
+[Version 1.1.3](CHANGELOG.md) · [Quick start](#quick-start) · [Deployment, upgrades and recovery](docs/OPERATIONS.md#english) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -150,7 +150,7 @@ Scripts must exist at the checked-out revision. Use relative .sh or .py paths, s
 For the published amd64 image, use the [prebuilt deployment steps](docs/OPERATIONS.md#choose-a-deployment). To build from source, use Docker Compose v2 and the commands below. Each proof repository needs a root `lean-toolchain` and `lakefile.toml` or `lakefile.lean`. Pin the toolchain and commit `lake-manifest.json` for reproducible dependencies.
 
 ```sh
-git clone --branch v1.1.2 https://github.com/MoeTwT/LeanHarbor.git
+git clone --branch v1.1.3 https://github.com/MoeTwT/LeanHarbor.git
 cd LeanHarbor
 cp .env.example .env
 chmod 600 .env
@@ -170,6 +170,17 @@ Open [the local dashboard](http://127.0.0.1:8787) and sign in. For NAS access se
 - **Verify now** requests a fresh fetch and rebuild, even at the same SHA. A single worker handles jobs in rotation. Pausing or removing a branch prevents future jobs and leaves running jobs and caches intact.
 - The dashboard polls every two seconds. It shows the build phase, elapsed time and Lake task counts when available. Select **Errors only** for errors, warnings and nearby lines. Copy visible text or download the latest 128 KiB of output. Switch to **History** for persistent per-attempt logs, diagnostics and proof reports.
 - Compare the displayed SHA to GitHub before relying on the result. An older log may remain visible while another commit waits. The service does not write PR statuses back to GitHub.
+
+## Project cache
+
+Sign in, select a repository and branch, then click **Cache** at the top right of its details. **Project cache** scans disk usage when opened. Use **Rescan** to refresh the estimate. Cleanup is unavailable during verification.
+
+Both options cover every Lake target set on the selected branch, including the default targets.
+
+- **Clear build outputs** removes only the root `.lake/build` in each checkout. Dependency builds are retained.
+- **Clear all project cache** removes those checkouts, including dependencies and build outputs of packages inside the repository. The next run recreates its checkout and may need to download dependencies again.
+
+Review the branch and scope, then select **Confirm cleanup**. Shared Lean toolchains, Git mirrors, reports, history, credentials and other branches and projects are preserved. Filesystem snapshots can reduce the space actually freed. Stopping containers or clearing history leaves these caches in place. See [cache storage and operation](docs/OPERATIONS.md#project-cache) for deployment details.
 
 ## History and audit
 
@@ -209,7 +220,7 @@ Set a separate random `API_TOKEN` of at least 32 characters, expose the service 
 
 ## Upgrade from an older deployment
 
-Follow the [backup, upgrade and rollback procedure](docs/OPERATIONS.md#upgrade-and-restore). Version 1.1.2 keeps journal schema 7 from 0.9.0. Upgrade all three services together with the same project name, data volumes and credentials. Existing registries take precedence over the initial repository environment. Check status from the source Compose directory after upgrading.
+Follow the [backup, upgrade and rollback procedure](docs/OPERATIONS.md#upgrade-and-restore). Version 1.1.3 keeps journal schema 7 from 0.9.0. Upgrade all three services together with the same project name, data volumes and credentials. Existing registries take precedence over the initial repository environment. Check status from the source Compose directory after upgrading.
 
 ```sh
 docker compose exec -T verify python3 /opt/harbor.py status

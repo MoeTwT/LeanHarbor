@@ -12,6 +12,102 @@ const assert = require('node:assert/strict');
     const snap = async name => {
       if (process.env.SCREENSHOTS) await p.screenshot({path:process.env.SCREENSHOTS+'/'+name+'.png'});
     };
+    // Keep every cache request in the browser fixture, including unexpected retries.
+    const cacheRequests=[], cacheReplies=[];
+    await p.route('**/api/cache*', route=>{
+      const req=route.request();
+      if(req.method()!=='POST' || req.headers()['x-leanharbor']!=='1') errors.push('Invalid cache request');
+      cacheRequests.push(req.postDataJSON());
+      return route.fulfill({json:cacheReplies.shift() || {state:'error'}});
+    });
+    const cacheTests = async mobile => {
+      const id=await p.getAttribute('.repoItem.active','data-id');
+      const state=s=>p.waitForSelector('#cacheStatus[data-state="'+s+'"]',{state:'attached'});
+      const blocked=async()=>{
+        assert(await p.isHidden('#cacheUsage'));
+        for(const button of ['#clearBuildCache','#clearProjectCache','#confirmCacheClear'])
+          assert(await p.isDisabled(button),button);
+      };
+      const fits=selector=>p.locator(selector).evaluate(el=>el.scrollWidth<=el.clientWidth+1);
+      const gib=2**30, usage={total:21*gib,build:6*gib,dependencies:12*gib,other:3*gib,
+        toolchains:9*gib,variants:2,free:48*gib,capacity:128*gib};
+      const checkUsage=async values=>{
+        await p.waitForSelector('#cacheUsage');
+        for(const [field,value] of Object.entries(values)) {
+          const text=await p.innerText('#cache'+field[0].toUpperCase()+field.slice(1));
+          const expected=field==='variants'?String(value):value?(value/gib).toFixed(1)+' GiB':'0 B';
+          assert.equal(text,expected,field);
+        }
+      };
+      const scan='a'.repeat(32), clear='b'.repeat(32), token='c'.repeat(64), nextToken='d'.repeat(64);
+      const poll=request=>({id,action:'status',request});
+      cacheReplies.push({state:'pending',request:scan},{state:'scanning',request:scan},
+        {state:'ready',request:scan,usage,token});
+      await p.click('#openCache');
+      await state('scanning');
+      await blocked();
+      await state('ready');
+      const identity=await p.innerText('#cacheIdentity');
+      assert(identity.includes('Example/Arithmetic') && identity.includes('main'));
+      await checkUsage(usage);
+      assert(await fits('html') && await fits('#cacheDialog') && await fits('#cacheUsage'));
+      await snap(mobile?'cache113-mobile':'cache113');
+      const build='#clearBuildCache', project='#clearProjectCache';
+      await p.click(mobile?build:project);
+      await p.waitForSelector('#cacheConfirmation');
+      assert((await p.innerText('#cacheEstimate')).includes(mobile?'6.0 GiB':'21.0 GiB'));
+      assert((await p.innerText('#cacheWarning')).includes(mobile?'.lake/build':'依赖'));
+      await p.click('#cancelCacheClear');
+      await p.waitForSelector('#cacheConfirmation',{state:'hidden'});
+      await p.click(mobile?project:build);
+      await p.waitForSelector('#cacheConfirmation');
+      const scope=mobile?'project':'build', freed=mobile?usage.total:usage.build;
+      assert((await p.innerText('#cacheEstimate')).includes(mobile?'21.0 GiB':'6.0 GiB'));
+      assert((await p.innerText('#cacheWarning')).includes(mobile?'dependencies':'.lake/build'));
+      assert(await fits('#cacheDialog') && await fits('#cacheConfirmation'));
+      assert.deepEqual(cacheRequests.splice(0),[{id,action:'scan'},poll(scan),poll(scan)]);
+      const remaining={...usage,total:usage.total-freed,build:0,free:usage.free+freed};
+      if(mobile) Object.assign(remaining,{dependencies:0,other:0,variants:0});
+      cacheReplies.push({state:'pending',request:clear},{state:'clearing',request:clear},
+        {state:'done',request:clear,freed,usage:remaining,token:nextToken});
+      await p.click('#confirmCacheClear');
+      await state('clearing');
+      await blocked();
+      await state('done');
+      assert.deepEqual(cacheRequests.splice(0),[{id,action:'clear',scope,token},poll(clear),poll(clear)]);
+      assert((await p.innerText('#cacheStatus')).includes(mobile?'21.0 GiB':'6.0 GiB'));
+      await checkUsage(remaining);
+      assert(await p.isDisabled(build));
+      assert.equal(await p.isDisabled(project),mobile);
+      if(!mobile) {
+        const retry='e'.repeat(32);
+        cacheReplies.push({state:'pending',request:retry},{state:'stale',request:retry});
+        await p.click(project);
+        assert((await p.innerText('#cacheEstimate')).includes('15.0 GiB'));
+        await p.click('#confirmCacheClear');
+        await state('stale');
+        assert.deepEqual(cacheRequests.splice(0),[{id,action:'clear',scope:'project',token:nextToken},poll(retry)]);
+        assert((await p.innerText('#cacheStatus')).includes('已失效'));
+        await blocked();
+      }
+      const failure=mobile?'offline':'busy';
+      if(!mobile) {
+        await p.click('#closeCache');
+        await p.locator('.repoItem').filter({hasText:'Example/Proofs'}).click();
+      }
+      const scanId=await p.getAttribute('.repoItem.active','data-id');
+      if(!mobile) assert.notEqual(scanId,id);
+      cacheReplies.push({state:failure});
+      await p.click(mobile?'#refreshCache':'#openCache');
+      await state(failure);
+      assert.equal(await p.innerText('#cacheRepo'),mobile?'Example/Arithmetic':'Example/Proofs');
+      assert((await p.innerText('#cacheStatus')).toLowerCase().includes(mobile?'offline':'忙'));
+      await blocked();
+      assert.deepEqual(cacheRequests.splice(0),[{id:scanId,action:'scan'}]);
+      await p.click('#closeCache');
+      await p.waitForSelector('#cacheDialog',{state:'hidden'});
+      if(!mobile) await p.locator('.repoItem').filter({hasText:'Example/Arithmetic'}).click();
+    };
     const proofTests = async mobile => {
       const fits = selector=>p.locator(selector).evaluate(el=>el.scrollWidth<=el.clientWidth+1);
       await p.click('#historyNav');
@@ -346,9 +442,9 @@ const assert = require('node:assert/strict');
     const specFile=p.waitForEvent('download');
     await p.click('#apiSpec');
     const spec=JSON.parse(require('node:fs').readFileSync(await (await specFile).path(),'utf8'));
-    assert.equal(spec.info.version,'1.1.2');
+    assert.equal(spec.info.version,'1.1.3');
     assert(spec.paths['/verify'].post);
-    assert.equal(await p.innerText('#appVersion'),'v1.1.2');
+    assert.equal(await p.innerText('#appVersion'),'v1.1.3');
     await snap('about100');
     await p.click('#dashboardNav');
     await p.click('#liveExecution > summary');
@@ -414,6 +510,7 @@ const assert = require('node:assert/strict');
     await p.click('#historicalErrors');
     assert((await p.innerText('#historyLogs')).includes('⊢ a + 1 ≤ n'));
     await p.click('#closeDetail');
+    await cacheTests(true);
     await proofTests(true);
     await p.setViewportSize({width:1440,height:990});
     await p.selectOption('#theme','dark');
@@ -428,6 +525,7 @@ const assert = require('node:assert/strict');
     const copied = await p.evaluate(()=>navigator.clipboard.readText());
     assert(copied.includes('1742a8be') && copied.includes('hn : 0 < n') && copied.includes('⊢ a + 1 ≤ n'));
     await p.click('#closeDetail');
+    await cacheTests(false);
     await proofTests(false);
     assert(await p.evaluate(()=>{
       const project={schedule_start:'22:00',schedule_end:'06:00',schedule:{
@@ -441,6 +539,8 @@ const assert = require('node:assert/strict');
       renderSchedule(project,0);
       return box.hidden;
     }));
+    assert.deepEqual(cacheRequests, []);
+    assert.deepEqual(cacheReplies, []);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 })().catch(error=>{ console.error(error); process.exitCode=1; });

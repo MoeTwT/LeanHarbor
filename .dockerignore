@@ -1,6 +1,7 @@
 *
 !Dockerfile
 !harbor.py
+!work_cache.py
 !dashboard.py
 !web/
 !web/*

@@ -2,7 +2,7 @@
 
 [安装](#在-dsm-上安装) · [升级、备份与排查](docs/OPERATIONS.md#中文) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json) · [本地 Codex 接入](docs/CODEX.md) · [English](README.md) · [安全说明](SECURITY.md) · [Apache-2.0](LICENSE)
 
-在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v1.1.2 通过中英文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
+在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v1.1.3 通过中英文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
 
 加载模块失败时，请对照进程映射数峰值、宿主机 `vm.max_map_count`、容器内存和系统日志。映射失败本身无法证明进程被 OOM 终止。LeanHarbor 不会修改宿主机限制。
 
@@ -99,7 +99,7 @@
 
 **从源码构建**
 
-1. 在套件中心安装 **Container Manager**。从 GitHub [下载源码 ZIP](https://github.com/MoeTwT/LeanHarbor/archive/refs/tags/v1.1.2.zip)，用 File Station 解压到受限目录。找到同时包含 `docker-compose.yml`、`Dockerfile`、`web` 和 `secrets` 的那一层。
+1. 在套件中心安装 **Container Manager**。从 GitHub [下载源码 ZIP](https://github.com/MoeTwT/LeanHarbor/archive/refs/tags/v1.1.3.zip)，用 File Station 解压到受限目录。找到同时包含 `docker-compose.yml`、`Dockerfile`、`web` 和 `secrets` 的那一层。
 2. 在同一层把 `.env.example` 复制为 `.env`。填写下列配置，第一行等号后面填入自己的随机密码，第二行换成 NAS 的实际局域网 IPv4 地址。初次安装可以保留 `REPO=OWNER/REPO`，登录面板后再添加证明项目。
 
 ```dotenv
@@ -124,7 +124,7 @@ LEANCHECKER=auto
 
 ### 从旧版升级
 
-1.1.2 沿用 0.9.0 的 SQLite 架构 7。请按[操作手册](docs/OPERATIONS.md#中文)停机备份、升级三个服务并验收。务必保留原项目名、卷、凭据挂载和自定义资源限制。已有仓库清单即使为空也优先于初始环境变量。修改已保存的分支时请使用面板。
+1.1.3 沿用 0.9.0 的 SQLite 架构 7。请按[操作手册](docs/OPERATIONS.md#中文)停机备份、升级三个服务并验收。务必保留原项目名、卷、凭据挂载和自定义资源限制。已有仓库清单即使为空也优先于初始环境变量。修改已保存的分支时请使用面板。
 
 ### 管理仓库
 
@@ -134,6 +134,17 @@ LEANCHECKER=auto
 4. 复制按钮复制当前筛选后的内容，下载按钮导出面板收到的日志。实时窗口展示末尾 128 KiB，点击「查看历史」可查阅该仓库和分支的独立记录。CPU 和内存数据来自容器可见的 Linux 系统计数，磁盘指报告卷所在文件系统。
 
 服务容器使用 Python 3.15。独立 CLI 和 MCP 客户端仍兼容 Python 3.11 及以上版本。
+
+### 项目缓存
+
+登录面板，在工作台选中仓库和分支，点击详情右上角的 **缓存**。打开 **项目缓存** 时会扫描磁盘占用，可点 **重新扫描** 刷新估算值。验证运行期间无法清理。
+
+两种操作都覆盖当前仓库、当前分支的所有 Lake 构建目标组合，包括默认目标。
+
+- **清理编译产物** 只删除每个工作副本根目录下的 `.lake/build`，保留依赖的编译产物。
+- **清理全部项目缓存** 删除这些工作副本，包括依赖和仓库内置包的编译产物。下次验证会重新创建工作副本，可能需要重新下载依赖。
+
+核对分支和清理范围，再点 **确认清理**。两种操作都保留共享 Lean 工具链、Git 镜像、报告、历史、凭据以及其他分支和项目的数据。文件系统快照等因素可能使实际释放的空间小于估算值。停止容器或清空历史都不会清理缓存。存放位置及部署要求见[操作手册](docs/OPERATIONS.md#项目缓存)。
 
 ### 构建警告来源
 
