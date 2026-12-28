@@ -709,7 +709,7 @@ function logLineKind(line) {
     return kind==='error'?'bad':kind==='warning'?'warn':'';
   }
   // In free-form output, skip zero counts and components of file or module names.
-  const text=line.replace(/\b(?:no (?:error|exception|failure)\b|0 failed(?=\s*(?:[,;.)]|$))|failed[:=]\s*0\b)/gi,'');
+  const text=line.replace(/\b(?:no (?:error|exception|failure)\b|0 failed(?=\s*(?:[,;.)]|$))|failed(?:[:=]\s*|\s+)0\b(?!\.\d))/gi,'');
   if(/(?:^|[^\w./\\-])(?:error|fail(?:ed|ure)?|exception)\b(?![\\/.-]\w)|\bfatal:/i.test(text)) return 'bad';
   if(/(?:^|\s)warning(?:\([^()]*\))?:|(?:^|[^\w./\\-])sorry(?:Ax)?\b(?![\\/.-]\w)/i.test(line)) return 'warn';
   return '';
@@ -720,12 +720,12 @@ function logMarkup(raw,only,folded=false) {
   const boundary=/^(?:\$ |→ |[✔✖⚠ℹ⠁-⣿]|\[\d+\/\d+\]|\[(?:Audit|Replay|Limits|Quick|Run|Transfer|Cache|Strict|Check|Resources|Checkpoint)\]|(?:PASS|FAIL|CANCELLED|INTERRUPTED)\b|Audit: |Build completed|Building \S+ \(|Some required targets logged failures:|(?:error|warning|info|trace)(?:\([^()]*\))?:|\S.*\.lean:\d+:\d+:)/i;
   let include=false;
   const content=lines.map(line=>{
-    const kind=logLineKind(line);
-    if(only) {
-      if(boundary.test(line)) include=false;
-      if(kind==='bad'||kind==='warn') include=true;
-      if(!include) return '';
-    }
+    if(boundary.test(line)) include=false;
+    // Keep explanatory text and proof context with their diagnostic, without a second alert.
+    const context=include && /^(?:Hint: |Note: |⊢ |[\p{L}_][\p{L}\p{N}_'✝]* : )/u.test(line);
+    const kind=context?'':logLineKind(line);
+    if(kind==='bad'||kind==='warn') include=true;
+    if(only && !include) return '';
     return '<span class="'+kind+'">'+esc(line)+'</span>\n';
   }).join('');
   if(content.trim()) return content;

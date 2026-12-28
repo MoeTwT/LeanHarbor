@@ -437,7 +437,7 @@ const assert = require('node:assert/strict');
         'info: Test.lean:1:0: Demo.Error','Demo/Error.lean:1:0: info: warning: example',
         'trace: ./Error.lean','OAI/Error.lean','Mathlib.Lean.Exception','Cache.Warning:c.o',
         'Demo.SorryAx','./Example/Sorry.lean','Compiled src/fail/Foo.lean',
-        '12 passed, 0 failed','failed: 0','No error found'],
+        '12 passed, 0 failed','failed: 0','passed 570 cached 534 failed 0 blocked 0','No error found'],
       warn:['⚠ [2/4] Built Demo.Error','warning: Error.lean:1:2: failed to simplify',
         'Dir with spaces/Exception.lean:2:1: warning(linter): unused','declaration uses `sorry`',
         'warning: declaration depends on sorryAx'],
@@ -445,11 +445,25 @@ const assert = require('node:assert/strict');
         'Cache/Warning.lean:1:3: error: unsolved goals','uncaught exception: mapping failed',
         '[Audit] Fast fail: unfinished declaration. Remaining checks skipped.',
         'FAIL  Strict warning policy','fatal: checkout failed','check failed: 1','0 failed, 1 error',
-        'FAIL  Warning.lean:2:3: warning: blocked','[Audit] Import mapping failed. Retrying.']
+        'FAIL  Warning.lean:2:3: warning: blocked','[Audit] Import mapping failed. Retrying.',
+        'passed 0 failed 1 blocked 0','failed 0.5 seconds after launch']
     };
     for(const [kind,lines] of Object.entries(logCases)) {
       const actual=await p.evaluate(lines=>lines.map(logLineKind),lines);
       lines.forEach((line,i)=>assert.equal(actual[i],kind,line));
+    }
+    const diagnosticLines=['Error.lean:1:12: warning: Variable name `x` is not explicitly referenced.',
+      'Hint: Prefix the name with `_` to silence this warning:',
+      'error: Warning.lean:3:5: unsolved goals','R : Rows sorry','⊢ Wrapper.error R',
+      'warning: Warning.lean:4:1: declaration uses `sorry`'];
+    for(const only of [true,false]) {
+      const result=await p.evaluate(({lines,only})=>{
+        const box=document.createElement('pre');
+        box.innerHTML=logMarkup(lines.join('\n'),only);
+        return {text:box.textContent,classes:[...box.children].map(span=>span.className)};
+      },{lines:diagnosticLines,only});
+      assert.equal(result.text,diagnosticLines.join('\n')+'\n');
+      assert.deepEqual(result.classes,['warn','','bad','','','warn']);
     }
     const planUI=await p.evaluate(()=>{
       const box=document.createElement('details');

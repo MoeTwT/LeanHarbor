@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Fix false alarms in live and historical logs. Successful Lake builds such as `Cache.Warning:c.o` and the `fast fail` setting no longer appear in the errors filter. Lean diagnostic levels take precedence over words in file names and messages. Verification and strict warning policies are unchanged.
+- Fix false alarms in live and historical logs. Successful Lake builds such as `Cache.Warning:c.o`, the `fast fail` setting and zero failure counts no longer trigger the errors filter.
+- Use Lean diagnostic levels ahead of keywords in paths and messages. Keep hints and proof context with the original diagnostic without marking them as separate issues. Verification and strict warning policies are unchanged.
 
 ## LeanHarbor 1.1.3
 
