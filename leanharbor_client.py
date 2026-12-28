@@ -97,8 +97,13 @@ def codex(*args):
     return proc.stdout
 
 
+def python_command(value):
+    return (isinstance(value, str) and Path(value).is_absolute()
+            and re.fullmatch(r"python(?:3(?:\.\d+)?t?)?(?:\.exe)?", Path(value).name, re.IGNORECASE))
+
+
 def desktop_config():
-    """Plan an append-only change to the local Codex host's MCP table."""
+    """Return the file, snapshot, proposed contents and previous interpreter."""
     home = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex").expanduser()
     config = home.absolute() / "config.toml"
     if config.is_symlink():
@@ -107,30 +112,49 @@ def desktop_config():
     command = str(Path(sys.executable).absolute())
     args = ["-I", str(Path(__file__).resolve()), "mcp"]
     try:
-        servers = tomllib.loads(original.decode("utf-8")).get("mcp_servers", {})
+        document = tomllib.loads(original.decode("utf-8"))
+        servers = document.get("mcp_servers", {})
         if not isinstance(servers, dict):
             raise ClientError("请检查 config.toml 中的 mcp_servers 格式。")
+        target = {"command": command, "args": args}
+        encoded = json.dumps(command, ensure_ascii=False)
         if "leanharbor" in servers:
-            if servers["leanharbor"] != {"command": command, "args": args}:
-                raise ClientError("已有不同的 leanharbor 配置。请先在桌面端设置中核对或移除该项，其他设置未改动。")
-            return config, original, b""
+            entry = servers["leanharbor"]
+            if entry == target:
+                return config, original, original, command
+            old = entry.get("command") if isinstance(entry, dict) else None
+            if (python_command(old) and python_command(command)
+                    and entry == {"command": old, "args": args}):
+                # Only accept a single value edit that yields the exact expected TOML.
+                servers["leanharbor"] = target
+                text = original.decode("utf-8")
+                pattern = r"""(?m)^[ \t]*command[ \t]*=[ \t]*("(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*')"""
+                for match in re.finditer(pattern, text):
+                    start, end = match.span(1)
+                    candidate = text[:start] + encoded + text[end:]
+                    try:
+                        if tomllib.loads(candidate) == document:
+                            return config, original, candidate.encode(), old
+                    except ValueError:
+                        continue
+            raise ClientError("已有不同的 leanharbor 配置。请先在桌面端设置中核对或移除该项，其他设置未改动。")
         block = ("\n[mcp_servers.leanharbor]\n"
-                 f"command = {json.dumps(command, ensure_ascii=False)}\n"
+                 f"command = {encoded}\n"
                  f"args = {json.dumps(args, ensure_ascii=False)}\n").encode()
         tomllib.loads((original + block).decode("utf-8"))
     except ValueError:
-        raise ClientError("无法安全追加配置，请先检查本机 config.toml。") from None
-    return config, original, block
+        raise ClientError("无法安全更新配置，请先检查本机 config.toml。") from None
+    return config, original, original + block, None
 
 
-def register_desktop(config, original, block):
-    if not block:
+def register_desktop(config, original, proposed):
+    if proposed == original:
         return
     config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=config.parent)
     try:
         with os.fdopen(fd, "wb") as out:
-            out.write(original + block)
+            out.write(proposed)
         if config.is_symlink() or (config.read_bytes() if config.exists() else b"") != original:
             raise ClientError("桌面端配置已变动，请重试。")
         os.replace(tmp, config)
@@ -143,7 +167,9 @@ def setup(desktop=False):
     plan = desktop_config() if desktop else None
     if plan:
         print(f"桌面端模式。连接成功后注册到 {plan[0]}，无需安装 Codex CLI。")
-        registered = not plan[2]
+        registered = plan[3] is not None
+        if registered and plan[2] != plan[1]:
+            print(f"将更新 Python 解释器：{plan[3]!r} → {str(Path(sys.executable).absolute())!r}")
     else:
         existing = json.loads(codex("list", "--json"))
         if not isinstance(existing, list):
@@ -173,7 +199,7 @@ def setup(desktop=False):
         with os.fdopen(fd, "w", encoding="utf-8") as out:
             json.dump({"url": origin, "token": token}, out)
         if plan:
-            register_desktop(*plan)
+            register_desktop(*plan[:3])
         else:
             codex("add", "leanharbor", "--", str(Path(sys.executable).absolute()),
                   str(Path(__file__).resolve()), "mcp")

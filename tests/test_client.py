@@ -177,6 +177,55 @@ class TestClient(unittest.TestCase):
                     execute(tool, dict(fields, offset=offset), mcp=True)
         self.assertEqual(self.api.calls, [])
 
+    def test_desktop_python_migration(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(Path, "home", return_value=home))
+        self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(home)}))
+        config = home / "config.toml"
+        old = json.dumps(str(home / "old" / "python3.12"))
+        args = json.dumps(["-I", str(SCRIPT), "mcp"])
+        prefix = f'[mcp_servers.other]\r\ncommand = {old}\r\n[mcp_servers.leanharbor]\r\n'
+        suffix = f'  # keep\r\nargs = {args}\r\n'
+        original = (prefix + 'command = ' + old + suffix).encode()
+        config.write_bytes(original)
+        url = os.environ["LEANHARBOR_URL"]
+        with patch("builtins.input", return_value="") as ask, redirect_stdout(StringIO()):
+            setup(desktop=True)
+            self.assertIn("REPLACE", ask.call_args.args[0])
+        self.assertEqual(config.read_bytes(), original)
+        with patch("builtins.input", side_effect=["REPLACE", url]), \
+                patch("getpass.getpass", return_value="z"*32), redirect_stdout(StringIO()), \
+                self.assertRaises(ClientError):
+            setup(desktop=True)
+        self.assertFalse(settings_path().exists())
+        self.assertEqual(config.read_bytes(), original)
+        with patch("builtins.input", side_effect=["REPLACE", url]), \
+                patch("getpass.getpass", return_value=TOKEN), redirect_stdout(StringIO()):
+            setup(desktop=True)
+        new = json.dumps(str(Path(sys.executable).absolute()), ensure_ascii=False)
+        self.assertEqual(config.read_bytes(), (prefix + 'command = ' + new + suffix).encode())
+
+    def test_desktop_rejects_custom_migration(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(Path, "home", return_value=home))
+        self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(home)}))
+        config = home / "config.toml"
+        base = {"command": str(home / "python3.12"), "args": ["-I", str(SCRIPT), "mcp"]}
+        for changes in ({"command": str(home / "wrapper")}, {"command": "python3"},
+                        {"args": ["-I", "other.py", "mcp"]}, {"enabled": False},
+                        {"args": [str(SCRIPT), "mcp"]}, {"env": {"TEST": "1"}}):
+            entry = base | changes
+            original = '[mcp_servers.leanharbor]\n' + ''.join(
+                f'{key} = {json.dumps(value)}\n' for key, value in entry.items() if key != "env")
+            if "env" in entry:
+                original += 'env = { TEST = "1" }\n'
+            config.write_text(original)
+            with self.subTest(changes=changes), patch("builtins.input", side_effect=AssertionError), \
+                    self.assertRaises(ClientError):
+                setup(desktop=True)
+            self.assertEqual(config.read_text(), original)
+            self.assertFalse(settings_path().exists())
+
     def test_desktop_without_cli(self):
         from leanharbor_client import main
         home = Path(self.enterContext(tempfile.TemporaryDirectory()))

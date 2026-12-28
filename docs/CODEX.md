@@ -38,7 +38,7 @@ py -3 .\leanharbor_client.py setup --desktop
 2. 按提示输入刚才设置的 `API_TOKEN`，输入时屏幕不回显。客户端会先验证连接，再将 MCP 注册到 `~/.codex/config.toml`。如果设置了 `CODEX_HOME`，则使用该目录的 `config.toml`。注册记录包含 Python 解释器和脚本的绝对路径。
 3. 完全退出并重新打开桌面应用，在「设置 → 插件 → MCP」确认 LeanHarbor 已启用。在同一电脑的本地会话中输入“调用 leanharbor_projects 列出监控分支”，确认能看到 NAS 上的项目。
 
-若已存在相同注册或本地连接文件，输入 `REPLACE` 才会继续保存连接，直接回车可取消。桌面注册遇到同名但内容不同的配置会停止。移动脚本或更换解释器后，先在设置中核对并移除旧项，再运行 setup。
+若已存在注册或本地连接文件，输入 `REPLACE` 才会继续，直接回车可取消。桌面模式下，若仅 Python 解释器的绝对路径发生变化，客户端会显示新旧路径，确认并验证连接成功后仅更新该命令。脚本位置、启动参数有变化，或含额外自定义设置时，客户端会停止，请先在设置中核对。
 
 **使用 Codex CLI** 时，可省略 `--desktop`，由客户端调用 `codex mcp add` 注册，再用 `codex mcp get leanharbor` 检查。找不到 `codex` 命令时，setup 会自动使用桌面模式。
 
