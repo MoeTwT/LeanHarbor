@@ -66,7 +66,10 @@ class TestHarbor(unittest.TestCase):
             self.assertTrue(self.h.verify_once())
         run_info = self.h.journal.detail(self.h.run_id)
         self.assertEqual(run_info["sha"], sha)
-        self.assertEqual(run_info["limits"]["lean_num_threads"], 3)
+        plan = run_info["execution"]["resource_plan"]
+        self.assertEqual(plan["configured_build_threads"], 3)
+        self.assertTrue(1 <= plan["build_threads"] <= 3)
+        self.assertEqual(run_info["limits"]["lean_num_threads"], plan["build_threads"])
         self.assertEqual(run_info["limits"]["replay_threads"], 1)
         self.assertIsNone(self.h.default_limits["lean_num_threads"])
         self.assertIn("checkout", run_info["execution"]["stage_seconds"])

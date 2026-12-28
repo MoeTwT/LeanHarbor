@@ -2,6 +2,8 @@
 
 LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 的电脑** 上，Python 3.11 以上即可。这个客户端既能用作命令行程序，也能作为 Codex 的本地 stdio MCP 服务。无需在 NAS 上运行 Codex，或给它登录 DSM 的账号。
 
+执行 `python3 leanharbor_client.py resources --repo OWNER/REPO` 或调用 `leanharbor_resources` 可只读查询。当前采样达到映射上限的 85% 时 `map_warning` 为 true。历史峰值请查 `leanharbor_report`。提交号只能填在 sha，targets 用 Lake 目标名。
+
 ## 1. 在群晖上准备接入
 
 1. 在 NAS 端的 LeanHarbor 项目 `.env` 中配置 `API_TOKEN`，使用至少 32 个字符的随机值。可以用密码管理器生成 64 位随机十六进制字符串。不要复用面板密码、GitHub 令牌或测试值。重新创建 web 容器使其生效。
@@ -10,7 +12,7 @@ LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 
 
 ## 2. 在本地 Codex 电脑上一键注册
 
-**已注册的桌面用户升级 v1.0.3** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
+**已注册的桌面用户升级 v1.1.0** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
 
 **首次连接桌面端** 只需 Python 3.11 以上版本，无需安装 Codex CLI。将可信版本的脚本放在固定目录中，避免使用会被其他人改写的脚本路径。进入该目录后，按系统选择一条命令。
 
@@ -105,6 +107,7 @@ tool_timeout_sec = 90
 | --- | --- | --- |
 | `leanharbor_capabilities` | 无 | 只读查看客户端与服务端版本、选用的 API 版本、功能清单和接口文档路径 |
 | `leanharbor_about` | 无 | 查看 LeanHarbor 服务端版本、客户端版本和更新状态 |
+| `leanharbor_resources` | 可选 repo、branch、id | 读取启动时资源分配、容器内存、当前映射使用率和失败信息。旧服务端没有的字段返回 null |
 | `leanharbor_projects` | 无 | 查看受监控的仓库、分支和当前状态 |
 | `leanharbor_versions` | 可选 `repo`、`branch`、项目 `id` | 只读查询 Lean、Mathlib 版本和最近一次升级试跑。指定项目 ID 时附试跑日志和诊断 |
 | `leanharbor_queue` | 项目 `id` | 只读查看运行中和等待中的任务。排序与取消在网页操作 |

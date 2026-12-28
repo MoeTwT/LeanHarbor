@@ -1,5 +1,12 @@
 # LeanHarbor milestones
 
+## LeanHarbor 1.1.0
+
+- Size build and replay concurrency against visible CPU and memory budgets. Record the decision in the dashboard, history and API. Add read-only CLI `resources` and MCP `leanharbor_resources`.
+- Reduce mapping pressure for large audits by compiling the same Lean inspector. Preserve module scope, evidence and replay requirements. Warn at 85% mapping usage without changing host settings.
+- Detect a commit SHA entered as a build target before downloading dependencies. Clear a mistaken inherited branch target before resubmitting.
+- Keep journal schema 7. Upgrade all three services between runs and replace the local CLI/MCP script.
+
 ## LeanHarbor 1.0.3
 
 - Show process mappings, peak mappings and the host vm.max_map_count during declaration inspection and kernel replay. Keep mapping failures, allocation failures, signals and cgroup OOM evidence distinct.

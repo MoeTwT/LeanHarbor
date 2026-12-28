@@ -96,12 +96,12 @@ class TestClient(unittest.TestCase):
 
     def test_discovery_and_v1_routing(self):
         os.environ.pop("LEANHARBOR_API_VERSION")
-        info = dict(api_version="1", version="1.0.3", features=["history", "verify"])
+        info = dict(api_version="1", version="1.1.0", features=["history", "verify"])
         self.api.replies["/api/v1/capabilities"] = info
         self.api.replies.update({name.replace("/api/", "/api/v1/"): reply
                                  for name, reply in self.api.replies.items() if not name.startswith("/api/v1/")})
         client = Client()
-        self.assertEqual(client.capabilities(), info | {"client_version": "1.0.3"})
+        self.assertEqual(client.capabilities(), info | {"client_version": "1.1.0"})
         self.assertEqual(client.verify("example/lean", "main", SHA, wait=3)["state"], "PASS")
         self.assertEqual([call[:2] for call in self.api.calls], [
             ("GET", "/api/v1/capabilities"), ("POST", "/api/v1/verify"),
@@ -137,7 +137,7 @@ class TestClient(unittest.TestCase):
         os.environ["LEANHARBOR_API_VERSION"] = "auto"
         self.api.replies["/api/state"]["about"] = {"version": "0.9.0"}
         client = Client()
-        self.assertEqual(client.capabilities(), dict(client_version="1.0.3", api_version="legacy",
+        self.assertEqual(client.capabilities(), dict(client_version="1.1.0", api_version="legacy",
                                                      version="0.9.0", features=None))
         client.verify("example/lean", "main", SHA)
         self.assertEqual([call[:2] for call in self.api.calls], [
@@ -158,13 +158,13 @@ class TestClient(unittest.TestCase):
         route = "/api/v1/capabilities"
         for reply in ((401, b'{}', {}), (500, b'{}', {}), (200, b'not json', {}),
                       dict(api_version="2", version="2.0.0", features=[]),
-                      dict(api_version="1", version="1.0.3", features="malformed")):
+                      dict(api_version="1", version="1.1.0", features="malformed")):
             self.api.replies[route] = reply
             with self.assertRaises(ClientError):
                 Client().verify("example/lean", "main", SHA)
         self.assertEqual([call[:2] for call in self.api.calls], [("GET", route)] * 5)
         self.api.calls.clear()
-        self.api.replies[route] = dict(api_version="1", version="1.0.3", features=[])
+        self.api.replies[route] = dict(api_version="1", version="1.1.0", features=[])
         with self.assertRaisesRegex(ClientError, "404"):
             Client().verify("example/lean", "main", SHA)
         self.assertEqual([call[:2] for call in self.api.calls], [("GET", route), ("POST", "/api/v1/verify")])
@@ -432,6 +432,11 @@ class TestClient(unittest.TestCase):
                 Client().export(rid, "md", output=path)
             self.assertEqual(list(root.iterdir()), [])
 
+    def test_target_cannot_repeat_sha(self):
+        with self.assertRaisesRegex(ClientError, "Lake target"):
+            Client().verify("example/lean", "main", SHA, targets=SHA[:8].upper())
+        self.assertFalse(any(call[0] == "POST" for call in self.api.calls))
+
     def test_queue_modes_and_cancelled_ticket(self):
         self.api.replies["/api/queue"] = {"jobs": []}
         self.assertEqual(json.loads(self.cli("queue", "a"*20).stdout), {"jobs": []})
@@ -514,7 +519,7 @@ class TestClient(unittest.TestCase):
 
     def test_about_mcp_and_older_server(self):
         old = json.loads(self.cli("about").stdout)
-        self.assertEqual(old["client_version"], "1.0.3")
+        self.assertEqual(old["client_version"], "1.1.0")
         self.assertIsNone(old["version"])
         self.assertIsNone(old["update_available"])
         about = {"version": "0.5.4", "latest": "0.5.3", "update_available": False,
@@ -524,8 +529,54 @@ class TestClient(unittest.TestCase):
                    "params": {"name": "leanharbor_about"}}
         response = json.loads(self.cli("mcp", payload=json.dumps(message) + "\n").stdout)["result"]
         self.assertFalse(response["isError"])
-        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "1.0.3"})
+        self.assertEqual(json.loads(response["content"][0]["text"]), about | {"client_version": "1.1.0"})
         self.assertEqual(self.api.calls, [("GET", "/api/state", {}, None)] * 2)
+
+    def test_resources_cli_and_read_only_mcp(self):
+        ident = "c5" * 10
+        plan = dict(configured_build_threads=4, configured_replay_threads=2, build_threads=2,
+                    replay_threads=1, cpu_count=4, memory_limit_bytes=12 << 30, available_memory_bytes=6 << 30,
+                    max_map_count=65530, reasons=["memory"])
+        sample = dict(map_count=850, peak_map_count=990, max_map_count=1000, sampled_at=999)
+        memory = dict(memory_bytes=8 << 30, memory_limit_bytes=12 << 30)
+        result = dict(state="RUNNING", run_id="ab" * 16, sha=SHA, stage="audit",
+                      execution=dict(resource_plan=plan), audit_progress=dict(phase="loading", resources=sample))
+        project = dict(id=ident, repo="example/lean", branch="main", verifier_memory=memory, result=result)
+        self.api.replies["/api/state"]["projects"] = [project, project | {"branch": "dev", "id": "bb" * 10}]
+        row, = json.loads(self.cli("resources", "--repo", "example/lean", "--branch", "main").stdout)
+        self.assertEqual(row["resource_plan"], plan)
+        self.assertEqual(row["sample"], sample)
+        self.assertEqual(row["verifier_memory"], memory)
+        self.assertEqual(row["map_pressure_percent"], 85)
+        self.assertIs(row["map_warning"], True)
+        result.update(stage="replay", audit_progress=dict(phase="replay", replay=sample | {"map_count": 840}))
+        message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": "leanharbor_resources", "arguments": {"id": ident.upper()}}}
+        response = json.loads(self.cli("mcp", payload=json.dumps(message) + "\n").stdout)["result"]
+        self.assertFalse(response["isError"])
+        detail, = json.loads(response["content"][0]["text"])
+        self.assertEqual(detail["map_pressure_percent"], 84)
+        self.assertIs(detail["map_warning"], False)
+        result.update(state="FAIL", failure=dict(kind="memory_mapping"))
+        done, = Client().resources(id=ident)
+        self.assertEqual(done["failure"], result["failure"])
+        self.assertIsNone(done["sample"])
+        self.assertIsNone(done["map_warning"])
+        self.assertEqual(self.api.calls, [("GET", "/api/state", {}, None)] * 3)
+
+    def test_resources_missing_and_invalid_evidence(self):
+        client = Client()
+        with self.assertRaises(ClientError):
+            client.resources(id="ab" * 16)
+        self.assertEqual(self.api.calls, [])
+        project = self.api.replies["/api/state"]["projects"][0]
+        for result in (None, [], {"execution": "bad"}, {"state": "RUNNING", "audit_progress": []},
+                       {"state": "RUNNING", "audit_progress": {"resources": {"map_count": 1, "max_map_count": 0}}},
+                       {"state": "RUNNING", "audit_progress": {"resources": {"peak_map_count": 9, "max_map_count": 10}}}):
+            project["result"] = result
+            row, = client.resources()
+            for key in ("resource_plan", "map_warning", "map_pressure_percent", "failure", "verifier_memory"):
+                self.assertIsNone(row[key])
 
     def test_versions_filters_and_selected_trial_over_mcp(self):
         project_id = "c5" * 10
@@ -676,9 +727,13 @@ class TestClient(unittest.TestCase):
         replies = [json.loads(line) for line in self.cli("mcp", payload=wire).stdout.splitlines()]
         self.assertEqual([x["id"] for x in replies], [1, 2, 3, 4, 5])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "1.0.3")
+        self.assertEqual(replies[0]["result"]["serverInfo"]["version"], "1.1.0")
         tools = {t["name"]: t for t in replies[1]["result"]["tools"]}
-        self.assertEqual(len(tools), 12)
+        self.assertEqual(len(tools), 13)
+        resources = tools["leanharbor_resources"]
+        self.assertTrue(resources["annotations"]["readOnlyHint"])
+        self.assertFalse(resources["annotations"]["openWorldHint"])
+        self.assertEqual(set(resources["inputSchema"]["properties"]), {"id", "repo", "branch"})
         self.assertTrue(tools["leanharbor_capabilities"]["annotations"]["readOnlyHint"])
         export = tools["leanharbor_export"]
         self.assertTrue(export["annotations"]["readOnlyHint"])

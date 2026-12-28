@@ -28,7 +28,7 @@ import sharing
 import reports
 import theorem_browser
 import versions
-from harbor import record, valid_duration, LIMIT_RANGES, MIRROR_ROOT, REGISTRY, from_project, projects, read, update_pending
+from harbor import parse_targets, validate_commit_target, record, valid_duration, LIMIT_RANGES, MIRROR_ROOT, REGISTRY, from_project, projects, read, update_pending
 from journal import Journal, merge_diagnostics, source_links
 from lean_diagnostics import diagnostics, github_source_url
 
@@ -129,8 +129,8 @@ def update(action, data):
             if entry.get("paused"):
                 raise ValueError("Branch is paused")
             worker = from_project(entry)
-            options = request_options(worker, data)
             tip = worker.journal.tip(worker.ident)
+            options = request_options(worker, data, tip["sha"] if tip else None)
             if tip:
                 if "sha" in data and data["sha"] != tip["sha"]:
                     raise ValueError("Branch changed. Refresh and select the commit again.")
@@ -253,7 +253,7 @@ def queue_control(data):
     return worker.journal.control(worker.ident, data["action"], seq=seq, run_id=run_id)
 
 
-def request_options(worker, data):
+def request_options(worker, data, commit=None):
     options = {key: data[key] for key in ("mode", "targets", "fail_fast") if key in data}
     targets = options.get("targets", "")
     if (not isinstance(targets, str) or len(targets) > 512 or any(ord(c) < 32 for c in targets)
@@ -261,8 +261,9 @@ def request_options(worker, data):
         raise ValueError("Invalid Lake targets")
     if not isinstance(options.get("mode", ""), str) or type(options.get("fail_fast", True)) is not bool:
         raise ValueError("Invalid verification options")
-    if options:
-        worker.resolve_options(options)
+    resolved = worker.resolve_options(options)
+    if commit:
+        validate_commit_target(parse_targets(resolved["targets"]), commit)
     return options
 
 
@@ -275,7 +276,7 @@ def verify_request(data):
             if entry.get("paused"):
                 raise ValueError("Branch is paused")
             worker = from_project(entry)
-            return worker.journal.enqueue(worker.ident, sha.lower(), request_options(worker, data))
+            return worker.journal.enqueue(worker.ident, sha.lower(), request_options(worker, data, sha))
     raise ValueError("Add this trusted repository and branch in the dashboard first")
 
 

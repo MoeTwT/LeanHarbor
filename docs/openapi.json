@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "LeanHarbor verification API",
-    "version": "1.0.3",
+    "version": "1.1.0",
     "description": "Stable bearer API for trusted Lean repositories. Ignore unknown response fields. Timestamps are Unix seconds and duration_ms is in milliseconds."
   },
   "servers": [
@@ -1431,6 +1431,82 @@
               "object",
               "null"
             ]
+          },
+          "resource_plan": {
+            "type": "object",
+            "description": "Verifier admission snapshot. Thread caps include schedule overrides. Absent on older runs.",
+            "properties": {
+              "configured_build_threads": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "configured_replay_threads": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "build_threads": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "replay_threads": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "cpu_count": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "memory_limit_bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "available_memory_bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "max_map_count": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "inspector": {
+                "type": "string",
+                "enum": [
+                  "compiling",
+                  "native",
+                  "interpreted"
+                ]
+              }
+            }
           }
         }
       },

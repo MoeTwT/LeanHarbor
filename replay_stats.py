@@ -70,7 +70,7 @@ def container_memory(proc=Path("/proc"), root=Path("/sys/fs/cgroup")):
 def _checker(directory: Path, pgid: int, name: bytes) -> tuple[tuple[str, int], int, int, int] | None:
     # After the final ')' the first field is state (proc_pid_stat field 3).
     head, _, fields = (directory / "stat").read_bytes().rpartition(b") ")
-    if head.partition(b" (")[2] != name:
+    if head.partition(b" (")[2] not in ((b"lean", b"lh-inspect") if name == b"lean" else (name,)):
         return None
     fields = fields.split()
     if fields[0] in (b"Z", b"X", b"x") or int(fields[2]) != pgid:

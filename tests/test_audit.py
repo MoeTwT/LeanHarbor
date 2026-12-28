@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from audit import run_audit
+from audit import compile_inspector, run_audit
 
 
 class TestAudit(unittest.TestCase):
@@ -148,6 +148,15 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(rows["gap"].get("type"), "True", rows["gap"])
         self.assertEqual(rows["gap"].get("line"), 3, rows["gap"])
 
+        def native(helper, source, result, count):
+            self.assertEqual(count, 2)
+            check(*compile_inspector(check, helper), str(source), str(result))
+
+        watch = {"theorems": ["usesFact"], "definitions": ["placeholder"]}
+        interpreted = run_audit(self.work, check, watch=watch)
+        compiled = run_audit(self.work, check, watch=watch, inspector=native)
+        self.assertTrue(interpreted["declarations_complete"])
+        self.assertEqual(compiled, interpreted)
         original = report
 
         base.write_text("theorem localFact : True := True.intro\n"

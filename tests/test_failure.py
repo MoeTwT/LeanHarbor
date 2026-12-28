@@ -112,6 +112,29 @@ class FailureIntegration(unittest.TestCase):
                                        resources=dict(peak_map_count=peak, max_map_count=65530))
             self.assertEqual(outcome["kind"], kind)
 
+    def test_native_failure_never_switches_to_interpreter(self):
+        modules = {f"Project.M{i}": None for i in range(512)}
+        plan = dict(build_threads=1, replay_threads=1, max_map_count=65530,
+                    available_memory_bytes=2**31, reasons=["low_memory"])
+        commands = []
+
+        def fake(*cmd, **kw):
+            commands.append(cmd)
+            if cmd[:2] == ("lake", "env") and cmd[2].endswith("/lh-inspect"):
+                self.assertEqual(set(Path(cmd[-2]).read_text().splitlines()), set(modules))
+                raise sp.CalledProcessError(139, cmd)
+
+        self.w.journal.publish(self.w.ident, self.sha, "", [(self.sha, "demo")], [])
+        with patch("harbor.run", side_effect=fake), patch("harbor.resources.plan", return_value=plan), \
+                patch("audit._module_sources", return_value=modules):
+            self.assertTrue(self.w.verify_once())
+        row = self.w.journal.detail(self.w.run_id)
+        self.assertEqual(row["execution"]["resource_plan"]["inspector"], "native")
+        self.assertEqual(row["state"], "FAIL")
+        self.assertEqual(row["failure"]["kind"], "segfault")
+        self.assertFalse(row["audit"]["declarations_complete"])
+        self.assertFalse(any("--run" in cmd or "leanchecker" in cmd for cmd in commands))
+
     def test_replay_allocation_keeps_exit_status(self):
         result = self.exercise(("lake", "env", "leanchecker"), chunks=["uncaught exception: failed to allocate 23 bytes"])
         self.assertEqual(result["kind"], "memory_allocation")

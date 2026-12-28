@@ -116,7 +116,8 @@ class TestLimits(unittest.TestCase):
                 if code:
                     raise subprocess.CalledProcessError(code, cmd)
             elif cmd[0] != "git":
-                self.assertEqual(kw["threads"], 3)
+                self.assertTrue(1 <= kw["threads"] <= 3)
+                self.assertEqual(kw["threads"], worker.resource_plan["build_threads"])
                 if cmd[:3] == ("lake", "env", "lean"):
                     Path(cmd[-1]).write_text(json.dumps({"checker_available": True,
                                                         "declarations": {"theorems": []}}))

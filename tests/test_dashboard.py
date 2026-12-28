@@ -25,6 +25,13 @@ class TestDashboard(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.cookie = ""
 
+    def test_sha_in_inherited_target_is_rejected_before_enqueue(self):
+        sha = "51ba7cb0" + "a" * 32
+        worker = dashboard.from_project(dashboard.normalize(dict(repo="Example/Proof", targets="51ba7cb0")))
+        with self.assertRaisesRegex(ValueError, "Lake target"):
+            dashboard.request_options(worker, {}, sha)
+        self.assertEqual(dashboard.request_options(worker, {"targets": "Demo"}, sha), {"targets": "Demo"})
+
     def request(self, action, data=None, code=200, csrf=True):
         conn = http.client.HTTPConnection(*self.server.server_address, timeout=3)
         headers = {"Cookie": self.cookie, "Content-Type": "application/json"}
@@ -199,7 +206,7 @@ class TestDashboard(unittest.TestCase):
         self.request("check-updates", {}, code=401)
         self.login()
         with patch.object(dashboard, "MIRROR_ROOT", self.path.parent):
-            self.assertEqual(self.request("state")["about"]["version"], "1.0.3")
+            self.assertEqual(self.request("state")["about"]["version"], "1.1.0")
             self.request("check-updates", {}, code=403, csrf=False)
             self.request("check-updates", {}, code=202)
             self.assertTrue(self.request("state")["about"]["checking"])

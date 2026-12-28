@@ -24,7 +24,7 @@ QUERIES = {
 
 def capabilities():
     return dict(api_version=VERSION, version=versions.VERSION,
-                features=["queue", "theorems", "compare", "export", "verify", "resolve_run"],
+                features=["queue", "theorems", "compare", "export", "verify", "resolve_run", "resource_plan"],
                 report_schema="leanharbor.report.v1", openapi=PREFIX + "openapi.json")
 
 

@@ -23,6 +23,7 @@ import time
 import audit
 import evidence
 import scheduling
+import resources
 import checks
 import credentials
 import failure
@@ -55,6 +56,12 @@ def parse_targets(value):
     if any(not t or t.startswith("-") for t in targets):
         raise ValueError("TARGETS accepts Lake targets only")
     return targets
+
+
+def validate_commit_target(targets, sha):
+    # A qualified Lake target remains available even for a hash-like name.
+    if len(targets) == 1 and re.fullmatch(r"[0-9a-fA-F]{7,40}", targets[0]) and sha.lower().startswith(targets[0].lower()):
+        raise ValueError("Lake target matches the commit SHA. Clear targets for the default build or qualify the target.")
 
 
 def valid_duration(value):
@@ -510,6 +517,7 @@ class Harbor:
         checker = options["leanchecker"]
         strict = options["strict"]
         targets = parse_targets(options["targets"])
+        validate_commit_target(targets, sha)
         self.checkout(sha)
         started = time.monotonic()
         deadline = started + self.timeout
@@ -697,6 +705,27 @@ class Harbor:
                         f" | proof policy violations: {len(policy['violations'])}\n")
             return policy
 
+        def inspect(helper, source, result, module_count):
+            plan = self.resource_plan
+            limit = plan["max_map_count"]
+            # The same source and complete module list are used in both modes.
+            # Only preparation can fall back. Never retry a failed native verdict.
+            if module_count >= 512 and (limit is None or limit <= 131072):
+                plan["inspector"] = "compiling"
+                self.append("[Resources] Compiling the inspector to reduce mapped imports.\n")
+                try:
+                    command = audit.compile_inspector(check, helper)
+                except sp.CalledProcessError as exc:
+                    if exc.returncode != 1 or (self.failure or {}).get("signal"):
+                        raise
+                    self.append("[Resources] Native preparation unavailable. Running the full interpreter audit.\n")
+                    self.failure = None
+                else:
+                    plan["inspector"] = "native"
+                    return check(*command, str(source), str(result))
+            plan["inspector"] = "interpreted"
+            return check("lake", "env", "lean", "--run", str(helper), str(source), str(result))
+
         hooks = {}
         if self.execution and self.execution["checkpoint_mode"] == "reuse":
             from checkpoints import Checkpoints
@@ -730,6 +759,8 @@ class Harbor:
             hooks = dict(checkpoint=Checkpoints(self.work, project=self.ident, sha=sha, run_id=self.run_id,
                                                 context=context, check=guard), on_checkpoint=checkpoint_event)
 
+        if getattr(self, "resource_plan", None):
+            hooks["inspector"] = inspect
         try:
             self.audit = audit.run_audit(self.work, check, checker, fail_fast=strict and options["fail_fast"],
                                          watch=proof_guard.watch(self.proof_settings), policy_check=evaluate_policy, **hooks)
@@ -823,6 +854,9 @@ class Harbor:
         for key in ("lean_num_threads", "replay_threads"):
             if decision[key] is not None:
                 self.limits[key] = decision[key]
+        self.resource_plan = resources.plan(self.limits)
+        self.limits.update(lean_num_threads=self.resource_plan["build_threads"],
+                           replay_threads=self.resource_plan["replay_threads"])
         return decision
 
     def verify_once(self):
@@ -847,7 +881,7 @@ class Harbor:
         mode = "off" if self.job_options["mode"] in ("quick", "paper") else self.checkpoint_mode
         self.execution = dict(checkpoint_mode=mode, recovered_from=self.recovered_from,
                               resumed_from=None, replay_from=None, reused=[], checkpoints=[],
-                              stage_seconds={}, schedule=decision)
+                              stage_seconds={}, schedule=decision, resource_plan=self.resource_plan)
         self.audit = self.failure = None
         self.dependencies_info = None
         self.replay_status = None
@@ -862,6 +896,10 @@ class Harbor:
         try:
             self.journal.save_evidence(self.run_id, evidence.capture(self))
             options = self.job_options
+            plan = self.resource_plan
+            self.append(f"[Resources] Build threads {plan['build_threads']} | replay threads {plan['replay_threads']}"
+                        f" | available {plan['available_memory_bytes']} bytes | vm.max_map_count {plan['max_map_count']}"
+                        f" | {', '.join(plan['reasons']) or 'within budget'}\n")
             self.append(f"[Run] Mode {options['mode']} | targets {options['targets'] or 'default'}"
                         f" | strict {options['strict']} | replay {options['leanchecker']}"
                         f" | fast fail {options['fail_fast']}\n")

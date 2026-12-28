@@ -229,8 +229,17 @@ class Cancelled(Exception):
     report = None
 
 
+def compile_inspector(check, helper):
+    """Avoid keeping the Lean frontend and its mapped imports alive during inspection."""
+    c_file = helper.with_suffix(".c")
+    binary = helper.with_name("lh-inspect")
+    check("lake", "env", "lean", f"--root={helper.parent}", "-c", str(c_file), str(helper))
+    check("lake", "env", "leanc", "-O0", "-o", str(binary), str(c_file))
+    return ("lake", "env", str(binary))
+
+
 def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=None, policy_check=None,
-              checkpoint=None, on_checkpoint=None) -> dict:
+              checkpoint=None, on_checkpoint=None, inspector=None) -> dict:
     """Call check(*argv) in work, using the same timeout and logs as the build."""
     if mode not in ("yes", "no", "auto"):
         raise ValueError("Expected leanchecker mode auto, yes or no")
@@ -268,7 +277,10 @@ def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=N
                     names = [*watch.get("theorems", []), *watch.get("definitions", [])]
                     source.with_suffix(".watch").write_text("\n".join(names))
                 source.write_text("\n".join(modules) + "\n")
-                check("lake", "env", "lean", "--run", str(helper), str(source), str(result))
+                if inspector:
+                    inspector(helper, source, result, len(modules))
+                else:
+                    check("lake", "env", "lean", "--run", str(helper), str(source), str(result))
                 data = json.loads(result.read_text())
                 read_fingerprints(Path(str(result) + ".keys"), data["declarations"]["theorems"])
             report.update(data["declarations"])
@@ -411,6 +423,7 @@ class AuditProgress:
         self.started = self.changed = self.last_beat = clock()
         self.counting = None
         self.current = self.total = self.unfinished = None
+        self.map_warned = False
         self.buffer = ""
         self.stats = self.last_sample = self.last_live = None
         if stage == "replay":
@@ -517,6 +530,10 @@ class AuditProgress:
             sample = self.stats.sample()
             if sample["sampled_at"] is not None:
                 self.last_live = sample
+                count, cap = sample.get("map_count"), sample.get("max_map_count")
+                if cap and count and count * 100 >= cap * 85 and not self.map_warned:
+                    self.map_warned = True
+                    self.log(f"\n[Resources] High mapping pressure: {count}/{cap}. Continuing all checks.\n")
             force = True
         if self.kind == "audit" and self.last_live:
             extra["resources"] = self.last_live.copy()

@@ -205,6 +205,13 @@ function replayTimeout(r) {
   if(r.deadline==='total') return tr('复检时已用完总时限。请在「资源与超时」中增加总超时。','Run deadline reached during replay. Increase Run timeout under Resources and timeouts.');
   return tr('内核复检超时。','Kernel replay timed out.');
 }
+function mappingWarning(r) {
+  if(!Number.isFinite(r.max_map_count)||r.max_map_count<=0) return '';
+  const high=n=>Number.isFinite(n)&&n>=r.max_map_count*0.85;
+  if(!high(r.map_count)&&!high(r.peak_map_count)) return '';
+  return '<p role="status">'+tr('进程映射数已达到上限的 85% 或更高，后续文件映射可能失败。',
+    'Process mappings reached at least 85% of the limit. Further file mappings may fail.')+'</p>';
+}
 function replayPanel(r,live=false,inspector=false) {
   if(!r) return '';
   const counts=replayCounts(r);
@@ -237,7 +244,7 @@ function replayPanel(r,live=false,inspector=false) {
     (!live && r.unseen_sample?.length?'<p>'+tr('未输出的模块（最多 20 个）','Unreported modules (up to 20)')+' · '+esc(r.unseen_sample.join(' · '))+'</p>':'')+
     '<dl>'+stats.map(([label,value,note])=>
     '<div><dt>'+label+'</dt><dd>'+esc(value)+' <small>'+esc(note)+'</small></dd></div>').join('')+'</dl>'+
-    '<p>'+esc(details.join(' · '))+'</p>'+
+    '<p>'+esc(details.join(' · '))+'</p>'+mappingWarning(r)+
     (inspector?'':'<p>'+tr('最后输出的模块 ','Last module reported ')+'<code>'+esc(r.last_module||'—')+'</code>'+
     (r.last_module?tr(' · 仅供定位，无法据此判定故障模块。',' · This alone cannot identify a failing module.'):'')+'</p>')+
     (!inspector && r.warned?'<p role="status">'+tr('长时间没有新模块输出。请结合进程采样和日志判断复检状态。','No new module output for an extended period. Check process samples and logs for activity.')+'</p>':'')+
@@ -476,6 +483,31 @@ function renderSchedule(p,pending) {
   box.textContent=[reason[d.reason]||tr('等待调度','Waiting to start'), d.timezone, d.local_time].filter(Boolean).join(' · ');
 }
 
+function resourcePlan(plan) {
+  if(!plan || typeof plan!=='object' || Array.isArray(plan)) return '';
+  const value=n=>Number.isFinite(n)&&n>0?n:'—';
+  const memory=n=>Number.isFinite(n)&&n>=0?byteSize(n):'—';
+  const threads=(actual,cap)=>value(actual)+' ('+(cap==null?tr('自动','auto'):tr('上限 ','cap ')+value(cap))+')';
+  const reasons={
+    cpu_limit:tr('CPU 配额限制','CPU capacity'),
+    memory_limit:tr('可用内存限制','Available memory'),
+    memory_unknown:tr('可用内存未知','Available memory unknown'),
+    low_memory:tr('可用内存偏低','Low available memory')
+  };
+  const notes=Array.isArray(plan.reasons)?plan.reasons.filter(k=>typeof k==='string'&&Object.hasOwn(reasons,k)).map(k=>reasons[k]):[];
+  const fields=[
+    tr('构建线程 ','Build threads ')+threads(plan.build_threads,plan.configured_build_threads),
+    tr('复检线程 ','Replay threads ')+threads(plan.replay_threads,plan.configured_replay_threads),
+    tr('可用 CPU ','Available CPUs ')+value(plan.cpu_count),
+    tr('可用内存 ','Available memory ')+memory(plan.available_memory_bytes),
+    tr('容器内存上限 ','Container memory limit ')+memory(plan.memory_limit_bytes),
+    'vm.max_map_count '+value(plan.max_map_count)
+  ];
+  if(plan.inspector==='native') fields.push(tr('本地编译审计器','Native inspector'));
+  return '<div class="resourcePlan"><strong>'+tr('启动时资源分配','Resource allocation at start')+'</strong>'+
+    '<p>'+fields.map(f=>'<span>'+esc(f)+'</span>').join(' · ')+'</p>'+
+    (notes.length?'<p>'+tr('调度依据 · ','Scheduling factors · ')+esc(notes.join(' · '))+'</p>':'')+'</div>';
+}
 function renderExecution(box,run) {
   const x=run?.execution;
   box.hidden=!x;
@@ -502,9 +534,10 @@ function renderExecution(box,run) {
       (note?'<small>'+note+'</small>':'')+'</div>';
   }).join('');
   const summary=box.querySelector('summary');
-  summary.textContent=tr('阶段耗时与检查点','Stage times and checkpoints')+
+  const allocation=resourcePlan(x.resource_plan);
+  summary.textContent=(allocation?tr('资源分配、阶段耗时与检查点','Resources, stage times and checkpoints'):tr('阶段耗时与检查点','Stage times and checkpoints'))+
     (reused.length?' · '+tr('已复用 ','Reused ')+reused.map(label).join(' / '):'');
-  const html=(info.length?'<p>'+info.join(' · ')+'</p>':'')+rows;
+  const html=allocation+(info.length?'<p>'+info.join(' · ')+'</p>':'')+rows;
   const body=box.querySelector('div');
   if(body._html!==html) { body.innerHTML=html; body._html=html; }
 }
@@ -785,6 +818,7 @@ $('settings').onsubmit=async e=>{
   try {
     if([data.repo,data.branch,data.targets].some(value=>/(github_pat_|ghp_)[a-zA-Z0-9_]{20,}/.test(value)))
       throw Error(tr('请仅在「私有仓库令牌」中填写令牌。','Enter tokens only in the private repository token field.'));
+    checkCommitTarget(data.targets,rows.find(p=>p.id===editing)?.source?.sha);
     validateProofSettings(data);
     validateChecks(data.checks);
     if(token && !data.clear_token) {
@@ -885,6 +919,11 @@ $('run').onclick=()=>{
   $('runDialog').showModal();
 };
 $('cancelRunDialog').onclick=()=>$('runDialog').close();
+function checkCommitTarget(target,sha) {
+  const value=(target||'').trim().toLowerCase();
+  if(/^[0-9a-f]{7,40}$/.test(value)&&sha?.toLowerCase().startsWith(value))
+    throw Error(tr('构建目标与提交号相同。请清空分支构建目标以使用默认目标，或填写完整的 Lake 目标名。','Build target matches the commit SHA. Clear the branch target or use a qualified Lake target.'));
+}
 $('runForm').onsubmit=async e=>{
   e.preventDefault();
   const data={id:startProject.id,sha:startProject.source.sha};
@@ -895,6 +934,7 @@ $('runForm').onsubmit=async e=>{
   try {
     if(data.sha!==current()?.source.sha || data.id!==selected) throw Error(tr('分支已更新，请重新打开验证窗口。','The branch changed. Reopen the run dialog.'));
     if(/github_pat_|ghp_/i.test(data.targets||'')) throw Error(tr('构建目标不能包含令牌。','Remove tokens from build targets.'));
+    checkCommitTarget(data.targets||startProject.targets,data.sha);
     await post('run',data);
     $('runDialog').close();
     refresh();

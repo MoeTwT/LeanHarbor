@@ -258,13 +258,31 @@ const assert = require('node:assert/strict');
       assert(text.includes('65512') && text.includes('65525') && text.includes('65530'));
     assert(auditUI.report.includes('未知') && auditUI.report.includes('计划检查的模块') && !auditUI.report.includes('已审计模块'));
     assert(!auditUI.live.includes('最后输出的模块') && !auditUI.legacy && auditUI.location==='运行时异常');
+    for(const text of [auditUI.live,auditUI.report,auditUI.replay]) assert(text.includes('85%'));
+    const planUI=await p.evaluate(()=>{
+      const box=document.createElement('details');
+      box.innerHTML='<summary></summary><div></div>';
+      const resource_plan={configured_build_threads:8,configured_replay_threads:null,build_threads:3,replay_threads:1,
+        cpu_count:4,memory_limit_bytes:12*2**30,available_memory_bytes:7*2**30,max_map_count:65530,
+        inspector:'native',reasons:['cpu_limit','memory_limit','low_memory','<script>']};
+      renderExecution(box,{run_id:'live',execution:{resource_plan}});
+      const live=box.textContent;
+      renderExecution(box,{id:'old',execution:{}});
+      const legacy=box.textContent;
+      renderExecution(box,{id:'past',execution:{resource_plan}});
+      return {live,legacy,history:box.textContent,threshold:[84,85,undefined].map(map_count=>mappingWarning({map_count,max_map_count:100}))};
+    });
+    assert.equal(planUI.live,planUI.history);
+    for(const label of ['构建线程 3 (上限 8)','复检线程 1 (自动)','12.0 GiB','7.0 GiB','65530','本地编译审计器','CPU 配额限制','可用内存限制','可用内存偏低']) assert(planUI.live.includes(label));
+    assert(!planUI.live.includes('<script>')&&!planUI.legacy.includes('资源分配'));
+    assert(!planUI.threshold[0]&&planUI.threshold[1]&&!planUI.threshold[2]);
     await p.click('#aboutNav');
     const specFile=p.waitForEvent('download');
     await p.click('#apiSpec');
     const spec=JSON.parse(require('node:fs').readFileSync(await (await specFile).path(),'utf8'));
-    assert.equal(spec.info.version,'1.0.3');
+    assert.equal(spec.info.version,'1.1.0');
     assert(spec.paths['/verify'].post);
-    assert.equal(await p.innerText('#appVersion'),'v1.0.3');
+    assert.equal(await p.innerText('#appVersion'),'v1.1.0');
     await snap('about100');
     await p.click('#dashboardNav');
     await p.click('#liveExecution > summary');
@@ -298,6 +316,8 @@ const assert = require('node:assert/strict');
     await p.click('#closeQueue');
     await p.selectOption('#theme','light');
     await p.goto(url+'en');
+    assert(await p.evaluate(()=>resourcePlan({build_threads:2,reasons:['memory_unknown']}).includes('Available memory unknown') &&
+      resourcePlan({inspector:'native'}).includes('Native inspector') && mappingWarning({peak_map_count:86,max_map_count:100}).includes('Process mappings')));
     await p.setViewportSize({width:360,height:800});
     await p.click('#edit');
     await resources(true);
