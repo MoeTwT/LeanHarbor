@@ -4,9 +4,13 @@ LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 
 
 执行 `python3 leanharbor_client.py resources --repo OWNER/REPO` 或调用 `leanharbor_resources` 可只读查询。当前采样达到映射上限的 85% 时 `map_warning` 为 true。历史峰值请查 `leanharbor_report`。提交号只能填在 sha，targets 用 Lake 目标名。
 
-推荐使用 Python 3.15 注册 MCP。替换脚本会保留原解释器路径，换用其他 Python 版本时请同步更新 MCP 启动命令。
+推荐使用 Python 3.15 注册 MCP。替换脚本会保留原解释器路径，换用其他 Python 版本时可在原路径重新运行 `setup --desktop`，核对新旧解释器后输入 `REPLACE`。
 
-1.1.1 的 `leanharbor_report` 保留 `audit.warnings` 以及诊断的 `origin`。摘要优先保留错误、项目警告和来源不明的警告。用 `full=true` 查看服务端保留的完整报告。诊断列表最多 200 条，请结合日志与分类计数查看。
+### 1.1.2 分批审计与警告
+
+- 运行时查看 `leanharbor_resources` 的 `batches` 或 `leanharbor_report` 的 `audit_progress.batches`。用 `modules_completed / modules_total` 查看已确认模块进度。失败后拆批可能增加批次总数 `total`，`completed` 为已完成批次，`retries` 为重试次数。定理计数只代表当前批次。
+- 结束后核对 `audit.batches`、`audit.declarations_complete`、`audit.leanchecker` 和最终 `state`。所有批次完成不代表内核复检通过。缺少分批字段时请保留未知状态。若 `failure.kind=memory_mapping`，记录申请字节数、采样映射峰值和限制。单凭映射失败无法确认内存耗尽或映射数触顶。
+- 警告总数看 `audit.warnings` 或 `execution.warnings`，构建失败时也可检查后者。`project` 策略下摘要最多展示 3 条普通第三方警告。错误、证明占位警告、项目警告与来源不明警告优先。`all` 策略无此三条限制。`diagnostics_omitted` 仅统计客户端本次省略的诊断数。用 `full=true` 查看服务端保留的完整报告，服务端最多保留 200 条诊断。
 
 ## 1. 在群晖上准备接入
 
@@ -16,7 +20,7 @@ LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 
 
 ## 2. 在本地 Codex 电脑上一键注册
 
-**已注册的桌面用户升级 v1.1.1** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
+**已注册的桌面用户升级 v1.1.2** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
 
 **首次连接桌面端** 只需 Python 3.11 以上版本，无需安装 Codex CLI。将可信版本的脚本放在固定目录中，避免使用会被其他人改写的脚本路径。进入该目录后，按系统选择一条命令。
 
@@ -111,7 +115,7 @@ tool_timeout_sec = 90
 | --- | --- | --- |
 | `leanharbor_capabilities` | 无 | 只读查看客户端与服务端版本、选用的 API 版本、功能清单和接口文档路径 |
 | `leanharbor_about` | 无 | 查看 LeanHarbor 服务端版本、客户端版本和更新状态 |
-| `leanharbor_resources` | 可选 repo、branch、id | 读取启动时资源分配、容器内存、当前映射使用率和失败信息。旧服务端没有的字段返回 null |
+| `leanharbor_resources` | 可选 repo、branch、id | 读取启动时资源分配、容器内存、实时分批进度、警告计数、当前映射使用率和失败信息。旧服务端没有的字段返回 null |
 | `leanharbor_projects` | 无 | 查看受监控的仓库、分支和当前状态 |
 | `leanharbor_versions` | 可选 `repo`、`branch`、项目 `id` | 只读查询 Lean、Mathlib 版本和最近一次升级试跑。指定项目 ID 时附试跑日志和诊断 |
 | `leanharbor_queue` | 项目 `id` | 只读查看运行中和等待中的任务。排序与取消在网页操作 |

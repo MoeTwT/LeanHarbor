@@ -591,6 +591,10 @@ form p,.error:not(:empty){margin-top:16px}
 #openDiagnostics{background:var(--paper);font-size:13px}
 #openDiagnostics:hover{background:var(--hover)}
 .logNotice{color:var(--warning-text);background:var(--warning-bg);padding:7px 11px;margin-bottom:8px;border-radius:7px;font-size:13px;overflow-wrap:anywhere}
+.batchSummary{margin:12px 0;color:var(--secondary);font-size:13px}
+.logWarnings{margin:0 0 8px;color:var(--brand);font-size:13px;white-space:normal;text-align:left}
+.dependencyIssues{margin-top:12px;font-size:13px}
+.dependencyIssues summary{cursor:pointer;color:var(--brand);padding:8px 0}
 .issueGroup{border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .issueGroup+.issueGroup{margin-top:14px}
 .issueGroup h3{margin:0;padding:10px 14px;font-size:14px;background:var(--head-row);border-bottom:1px solid var(--line);overflow-wrap:anywhere}

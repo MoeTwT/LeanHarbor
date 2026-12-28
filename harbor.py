@@ -177,7 +177,13 @@ def record(path, state, sha=None, **details):
     """Publish a complete snapshot to readers on the shared volume."""
     tmp = path.with_suffix(".tmp")
     data = dict(state=state, sha=sha, timestamp=int(time.time()), **details)
-    tmp.write_text(json.dumps(data) + "\n")
+    payload = json.dumps(data)
+    # Never let optional folding hints displace live status from read()'s window.
+    if len(payload) >= 65536 and (data.get("execution") or {}).get("dependency_warning_files"):
+        data["execution"] = dict(data["execution"])
+        del data["execution"]["dependency_warning_files"]
+        payload = json.dumps(data)
+    tmp.write_text(payload + "\n")
     tmp.replace(path)
 
 
@@ -244,6 +250,7 @@ class Harbor:
             replay_timeout_seconds=int(env["REPLAY_TIMEOUT_SECONDS"]) if env.get("REPLAY_TIMEOUT_SECONDS") else None,
             replay_warn_seconds=int(env.get("REPLAY_WARN_SECONDS") or 300),
         )
+        self.audit_batch_size = env.get("AUDIT_BATCH_SIZE", "auto")
         self.default_limits = self.limits.copy()
         self.schedule_settings = scheduling.normalize({})
         self._last_wait = None
@@ -534,9 +541,28 @@ class Harbor:
         else:
             self.capture_versions(sha)
 
-        replay = audit_resources = None
+        replay = audit_resources = batch_state = inspector_command = None
         build_scan = WarningScan(self.work, self.warning_policy, strict)
-        strict_scan = WarningScan(self.work, self.warning_policy, strict)
+        strict_scan = WarningScan(self.work, self.warning_policy, strict, build_scan.files)
+        last_warning_update = -1.0
+
+        def publish_warnings(live=False):
+            nonlocal last_warning_update
+            if self.execution is None or self.upgrade_target:
+                return
+            now = time.monotonic()
+            if live and now - last_warning_update < 1:
+                return
+            last_warning_update = now
+            # The strict check may replay the same Lake output. Use the same
+            # per-category high water marks as the final audit, never their sum.
+            counts = dict(build_scan.summary)
+            for key in ("project", "dependency", "unknown", "blocking"):
+                counts[key] = max(counts[key], strict_scan.summary[key])
+            self.execution["warnings"] = counts
+            self.execution["dependency_warning_files"] = build_scan.files.foldable()
+            if live:
+                self.progress("build")
 
         def check(*cmd, stage=None, replay_modules=()):
             nonlocal replay, deadline, last_poll
@@ -567,7 +593,8 @@ class Harbor:
                 meter.tick()
             elif step in ("audit", "strict"):
                 meter = audit.AuditProgress(
-                    step, lambda data: self.progress(step, audit_progress=data), self.append,
+                    step, lambda data: self.progress(step, audit_progress=(
+                        dict(data, batches=batch_state) if batch_state and step == "audit" else data)), self.append,
                     warn_seconds=self.limits["replay_warn_seconds"])
             bound = "total"
             replay_start = None
@@ -621,6 +648,8 @@ class Harbor:
                     self.append(text)
                     if step == "build":
                         build_scan.feed(text)
+                        if build_scan.sources is not None:
+                            publish_warnings(live=True)
                     elif step == "strict":
                         strict_scan.feed(text)
                     data = replay_output + text
@@ -647,11 +676,18 @@ class Harbor:
                             "mapping_limit": "File mapping failed. Sampled mappings reached vm.max_map_count.",
                             "memory_allocation": "Memory allocation failed. Check host and container limits.",
                         }[self.failure["kind"]]
+                        if (step == "audit" and meter.phase == "loading" and
+                                self.failure["kind"] in ("memory_mapping", "mapping_limit")
+                                and self.failure["exit_code"] == 1 and not delta):
+                            raise audit.MappingFailure(f"{hint} Requested {self.failure['requested_bytes']} bytes.") from exc
                         raise RuntimeError(f"{hint} Requested {self.failure['requested_bytes']} bytes.") from exc
                     raise
                 finally:
                     if step == "audit":
                         audit_resources = meter.last_live
+                    elif step in ("build", "strict"):
+                        (build_scan if step == "build" else strict_scan).finish()
+                        publish_warnings()
 
             if step != "replay":
                 return invoke(remaining, self.limits["lean_num_threads"])
@@ -715,7 +751,19 @@ class Harbor:
                         f" | proof policy violations: {len(policy['violations'])}\n")
             return policy
 
+        def progress(state):
+            nonlocal batch_state
+            if state["retries"] > (batch_state or {}).get("retries", 0):
+                self.append("[Audit] Import mapping failed. Retrying the same modules in smaller batches.\n")
+                self.failure = None
+            batch_state = state
+            self.append(f"[Audit] Batch {state['completed'] + 1}/{state['total']} | "
+                        f"modules completed {state['modules_completed']}/{state['modules_total']}\n")
+
         def inspect(helper, source, result, module_count):
+            nonlocal inspector_command
+            if inspector_command:
+                return check(*inspector_command, str(source), str(result))
             plan = self.resource_plan
             limit = plan["max_map_count"]
             # The same source and complete module list are used in both modes.
@@ -732,9 +780,11 @@ class Harbor:
                     self.failure = None
                 else:
                     plan["inspector"] = "native"
+                    inspector_command = command
                     return check(*command, str(source), str(result))
             plan["inspector"] = "interpreted"
-            return check("lake", "env", "lean", "--run", str(helper), str(source), str(result))
+            inspector_command = ("lake", "env", "lean", "--run", str(helper))
+            return check(*inspector_command, str(source), str(result))
 
         hooks = {}
         if self.execution and self.execution["checkpoint_mode"] == "reuse":
@@ -770,7 +820,12 @@ class Harbor:
                                                 context=context, check=guard), on_checkpoint=checkpoint_event)
 
         if getattr(self, "resource_plan", None):
-            hooks["inspector"] = inspect
+            plan = self.resource_plan
+            size = resources.audit_batch_size(plan, self.audit_batch_size)
+            plan["audit_batch_size"] = size
+            hooks.update(inspector=inspect, batch_size=size, progress=progress,
+                         compact=self.dependencies_info.get("lean") == "v4.37.1"
+                         and (plan["max_map_count"] or 65530) <= 131072)
         try:
             self.audit = audit.run_audit(self.work, check, checker, fail_fast=strict and options["fail_fast"],
                                          watch=proof_guard.watch(self.proof_settings), policy_check=evaluate_policy, **hooks)
@@ -787,7 +842,7 @@ class Harbor:
         report = self.audit
         if audit_resources:
             report["resources"] = audit_resources
-        report["warnings"] = build_scan.finish()
+        report["warnings"] = build_scan.summary
         report["options"] = options
         report["limits"] = self.limits
         report["toolchain"] = self.dependencies_info.get("lean")
@@ -831,7 +886,7 @@ class Harbor:
             try:
                 check("lake", flag, "build", *targets)
             finally:
-                again = strict_scan.finish()
+                again = strict_scan.summary
                 for key in ("project", "dependency", "unknown", "blocking"):
                     warnings[key] = max(warnings[key], again[key])
                 self.append(f"[Strict] Policy {self.warning_policy} | project {warnings['project']} "

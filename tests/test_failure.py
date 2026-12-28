@@ -112,6 +112,37 @@ class FailureIntegration(unittest.TestCase):
                                        resources=dict(peak_map_count=peak, max_map_count=65530))
             self.assertEqual(outcome["kind"], kind)
 
+    def test_mapping_import_split_retains_whole_replay(self):
+        w = self.w
+        w.journal.publish(w.ident, self.sha, "", [(self.sha, "demo")], [])
+        roots = []
+        replay = []
+        def fake(*cmd, **kw):
+            if cmd[:3] == ("lake", "env", "leanchecker"):
+                replay.append(cmd[4:])
+            if cmd[:4] != ("lake", "env", "lean", "--run"):
+                return
+            modules = Path(cmd[-2]).read_text().splitlines()
+            roots.append(modules)
+            kw["transfer"].feed(f"[Audit] Loading {len(modules)} Lean modules\n")
+            if len(modules) > 1:
+                kw["output"]("uncaught exception: failed to allocate 74465896 bytes for file 'A.olean.private' "
+                             "after mapping it failed: Cannot allocate memory\n")
+                raise sp.CalledProcessError(1, cmd)
+            self.assertEqual(harbor.read(w.result)["audit_progress"]["batches"]["retries"], 1)
+            decl = dict(expected=[], theorems=[], statements=[], declared_axioms=[], unfinished_definitions=[])
+            Path(cmd[-1]).write_text(json.dumps(dict(scanned=modules, checker_available=True, declarations=decl)))
+            Path(cmd[-1] + ".names").write_text(json.dumps([modules[0], []]) + "\n" + json.dumps(modules))
+
+        with patch("harbor.run", side_effect=fake), patch("audit._module_sources", return_value={"A": None, "B": None}):
+            self.assertTrue(w.verify_once())
+        row = w.journal.detail(w.run_id)
+        self.assertEqual(row["state"], "PASS", row["log"])
+        self.assertIsNone(row["failure"])
+        self.assertEqual(roots, [["A", "B"], ["A"], ["B"]])
+        self.assertEqual(replay, [("A", "B")])
+        self.assertEqual(row["audit"]["batches"]["modules_completed"], 2)
+
     def test_native_failure_never_switches_to_interpreter(self):
         modules = {f"Project.M{i}": None for i in range(512)}
         plan = dict(build_threads=1, replay_threads=1, max_map_count=65530,

@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 from lake_sources import path_packages
-from lean_diagnostics import _ANSI, _header
+from lean_diagnostics import PROOF_MARKER, _ANSI, _header
 
 
 class Sources:
@@ -59,9 +59,33 @@ class Sources:
                 item["source_unresolved"] = True
 
 
+class WarningFiles:
+    """Bounded display hints only. Keep full logs and count every warning separately."""
+
+    def __init__(self):
+        self.paths = {}
+        self.remaining = 32 * 1024
+
+    def record(self, path, eligible):
+        if not path or not path.isprintable():
+            return
+        if path in self.paths:
+            # An ambiguous or proof-related occurrence vetoes folding the whole file.
+            self.paths[path] &= eligible
+            return
+        size = len(json.dumps(path)) + 2
+        if len(self.paths) < 1024 and size <= self.remaining:
+            self.remaining -= size
+            self.paths[path] = eligible
+
+    def foldable(self):
+        return [path for path, safe in self.paths.items() if safe]
+
+
 class WarningScan:
     """Count the command stream before either log or diagnostics truncation."""
-    def __init__(self, work, policy, strict):
+    def __init__(self, work, policy, strict, files=None):
+        self.files = files or WarningFiles()
         self.work, self.strict = work, strict
         self.sources = None
         self.summary = dict(policy=policy, project=0, dependency=0, unknown=0, blocking=0)
@@ -78,9 +102,12 @@ class WarningScan:
         origin = self.sources.locate(item["file"])[0] if item and not self.overflow else "unknown"
         s = self.summary
         s[origin] += 1
-        if self.strict and (s["policy"] == "all" or origin != "dependency"
-                            or re.search(r"\b(?:sorry(?:Ax)?|admit)\b", line, re.I)):
+        sensitive = bool(PROOF_MARKER.search(line))
+        if self.strict and (s["policy"] == "all" or origin != "dependency" or sensitive):
             s["blocking"] += 1
+        if item:
+            self.files.record(item["file"], origin == "dependency" and not sensitive
+                              and not (self.strict and s["policy"] == "all"))
 
     def feed(self, text):
         parts = text.replace("\r", "\n").split("\n")

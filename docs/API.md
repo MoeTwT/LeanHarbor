@@ -1,4 +1,4 @@
-# LeanHarbor 1.1.1 HTTP API
+# LeanHarbor 1.1.2 HTTP API
 
 Set a random `API_TOKEN` in the NAS project and recreate the web container. Use a dedicated secret of at least 32 printable ASCII characters. Send it in the `Authorization: Bearer <token>` header over HTTPS. Use JSON for POST requests. Omitting the token leaves machine access disabled. Do not use a GitHub token. The [Codex client](CODEX.md) handles authentication and SHA validation.
 
@@ -20,7 +20,7 @@ curl --fail-with-body --silent --show-error --max-time 15 \
 ```json
 {
   "api_version": "1",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "features": ["queue", "theorems", "compare", "export", "verify", "resolve_run", "resource_plan"],
   "report_schema": "leanharbor.report.v1",
   "openapi": "/api/v1/openapi.json"
@@ -107,6 +107,8 @@ GET /api/v1/history?repo=alice%2Fmy-proofs&branch=main&state=FAIL&sha=01234567&l
 Filters are optional. Repository and branch are exact matches. SHA accepts a hexadecimal prefix. Limit defaults to 20 and accepts 1–100. Paginate using offset from 0 to 2147483647. State filters accept `RUNNING`, `PASS`, `FAIL`, `CANCELLED` and `INTERRUPTED`. The response contains `runs`, `total` and `branches`. Each run has its own ID, commit subject, attempt number within a job, Unix timestamps in seconds, duration in milliseconds, stage, state and summary. Running duration is an estimate. Interrupted duration ends at recovery. Explicit reruns create new jobs and restart their attempt counters.
 
 The branch field `warning_policy` is `project` (default) or `all`. For new completed audits, `audit.warnings` reports the policy and integer counts `project`, `dependency`, `unknown` and `blocking`. Counts use the maximum per category across build and strict recheck before truncation. Located diagnostics can carry an `origin` of `project`, `dependency` or `unknown`. Older reports may omit these fields. Proof and kernel checks are independent of this policy.
+
+From 1.1.2, `execution.resource_plan.audit_batch_size` caps direct roots per process. Read `audit_progress.batches` during inspection and `audit.batches` on the final report when split. The fields are `completed`, `total`, `modules_completed`, `modules_total` and `retries`. Splitting increases the batch total. Use completed modules for overall progress. Theorem counters apply to one batch. Check `declarations_complete`, replay status and the final verdict separately. `execution.warnings` retains counts even for build-only attempts. `dependency_warning_files` is a bounded display hint, never a policy input.
 
 The optional `execution.resource_plan` records the configured ceilings, effective build and replay threads, CPU capacity, memory estimates in bytes, mapping limit and scheduling reasons at admission. The inspector field appears when inspection starts. A reused scan does not run another inspector. Live map pressure is derived from the current count divided by the positive host limit. A missing sample means unknown. A sole Lake target matching 7–40 hex characters of the requested commit prefix is rejected, including inherited branch targets.
 

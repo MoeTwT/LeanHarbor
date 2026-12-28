@@ -34,6 +34,79 @@ class WarningPolicy(unittest.TestCase):
         self.assertEqual(items[0]["origin"], "dependency")
         self.assertEqual(items[-1]["origin"], "project")
 
+    def test_safe_fold_index_and_proof_warning_priority(self):
+        text = ("warning: Lib.lean:1:3: deprecated\n" * 1229 +
+                "warning: no location\nwarning: Main.lean:2:3: unused\n"
+                "warning: Lib.lean:8:1: declaration uses `sorry`\n"
+                "uncaught exception: failed to allocate memory")
+        scan = WarningScan(self.work, "project", True)
+        scan.feed(text)
+        self.assertEqual(scan.finish(), dict(policy="project", dependency=1230, project=1, unknown=1, blocking=3))
+        self.assertEqual(scan.files.foldable(), [])
+        first = merge_diagnostics("error: Main.lean:2:4: unsolved goals")[0]
+        items = merge_diagnostics(text, first, self.work)
+        self.assertEqual(len(items), 200)
+        self.assertEqual(items[0]["message"], "unsolved goals")
+        self.assertEqual(items[-4]["origin"], "unknown")
+        self.assertEqual(items[-3]["origin"], "project")
+        self.assertTrue(items[-2]["proof_sensitive"])
+        self.assertEqual(items[-1]["level"], "error")
+
+    def test_folding_does_not_exempt_warning_from_policy(self):
+        scan = WarningScan(self.work, "project", True)
+        scan.feed("warning: ./Lib.lean:1:1: lint\n")
+        self.assertEqual(scan.files.foldable(), ["Lib.lean"])
+        strict = WarningScan(self.work, "project", True, scan.files)
+        strict.feed("Lib.lean:1:1: warning: admit\n")
+        self.assertEqual(strict.finish()["blocking"], 1)
+        self.assertEqual(scan.files.foldable(), [])
+        all_scan = WarningScan(self.work, "all", True)
+        all_scan.feed("warning: Lib.lean:1:1: deprecated\n")
+        self.assertEqual(all_scan.finish()["blocking"], 1)
+        self.assertEqual(all_scan.files.foldable(), [])
+
+    def test_display_hints_never_displace_run_status(self):
+        scan = WarningScan(self.work, "project", True)
+        for i in range(2000):
+            scan.files.record(f"{i}/{'例' * 32}.lean", True)
+        hints = scan.files.foldable()
+        self.assertLessEqual(len(json.dumps(hints)), 32768)
+        execution = dict(dependency_warning_files=hints, warnings=scan.finish())
+        path = self.root / "live.json"
+        harbor.record(path, "RUNNING", execution=execution, extra="x" * 40000)
+        snapshot = harbor.read(path)
+        self.assertEqual(snapshot["state"], "RUNNING")
+        self.assertEqual(snapshot["execution"]["warnings"], scan.summary)
+        self.assertNotIn("dependency_warning_files", snapshot["execution"])
+        self.assertEqual(execution["dependency_warning_files"], hints)
+
+    def test_build_failure_retains_warning_counts_and_full_log(self):
+        text = "warning: Lib.lean:1:3: deprecated\n" * 1229 + "error: Main.lean:2:3: mismatch\nwarning: unknown"
+
+        def fail_build(*cmd, **kwargs):
+            if cmd[:2] == ("lake", "build"):
+                kwargs["output"](text)
+                raise subprocess.CalledProcessError(1, cmd)
+
+        worker = harbor.Harbor(dict(REPO="Demo/Test", VERIFY_MODE="full", JOURNAL_ROOT=str(self.root)),
+                               self.root, self.root / "data")
+        worker.work = self.work
+        worker.logfile.parent.mkdir(exist_ok=True)
+        sha = "b" * 40
+        harbor.record(worker.source, "SYNC", sha)
+        worker.journal.publish(worker.ident, sha, "", [(sha, "demo")], [])
+        with patch.object(worker, "checkout"), patch("harbor.run", side_effect=fail_build), patch("builtins.print"):
+            self.assertTrue(worker.verify_once())
+        row = worker.journal.detail(worker.run_id)
+        self.assertEqual(row["state"], "FAIL")
+        self.assertIsNone(row["audit"])
+        self.assertIn(text, row["log"])
+        self.assertEqual(row["execution"]["warnings"]["dependency"], 1229)
+        self.assertEqual(row["execution"]["warnings"]["unknown"], 1)
+        self.assertEqual(row["execution"]["dependency_warning_files"], ["Lib.lean"])
+        self.assertNotIn("dependency_warning_files", worker.journal.history({})["runs"][0]["execution"])
+        self.assertEqual(row["diagnostics"][-2]["level"], "error")
+
     def test_fail_closed(self):
         (self.work / "Lib.lean").touch()
         (self.dep / "Link.lean").symlink_to(self.work / "Main.lean")

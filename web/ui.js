@@ -67,6 +67,8 @@ function lock(message='') {
   clearTimeout(timer); sequence++; $('login').hidden=false; $('session').hidden=true;
   document.querySelector('main').hidden=true; $('editor').close(); $('timeDialog').close(); $('loginError').textContent=message;
   rows=[]; selected=''; raw=''; rendered=null; $('logs').textContent='';
+  delete $('logs')._original;
+  delete $('logs')._warningKey;
 }
 async function post(action, data={}) {
   const res=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-LeanHarbor':'1'},body:JSON.stringify(data)});
@@ -250,6 +252,15 @@ function replayPanel(r,live=false,inspector=false) {
     (!inspector && r.warned?'<p role="status">'+tr('长时间没有新模块输出。请结合进程采样和日志判断复检状态。','No new module output for an extended period. Check process samples and logs for activity.')+'</p>':'')+
     (!inspector && r.timeout?'<p class="danger">'+esc(replayTimeout(r))+'</p>':'')+'</div>';
 }
+function auditBatches(b) {
+  if(!b) return null;
+  const valid=(done,total)=>Number.isSafeInteger(done)&&Number.isSafeInteger(total)&&total>0&&done>=0&&done<=total;
+  if(!valid(b.completed,b.total)||!valid(b.modules_completed,b.modules_total)) return null;
+  const details=[tr('已审计模块 ','Modules audited ')+b.modules_completed+' / '+b.modules_total,
+    tr('已完成批次 ','Batches completed ')+b.completed+' / '+b.total];
+  if(Number.isSafeInteger(b.retries)&&b.retries>0) details.push(tr('重试 ','Retries ')+b.retries);
+  return {value:b.modules_completed,total:b.modules_total,text:details.join(' · ')};
+}
 function renderAuditProgress(panel,run,now) {
   const a=run.audit_progress;
   panel.hidden=run.state!=='RUNNING' || !['audit','replay','strict'].includes(run.stage)
@@ -259,17 +270,22 @@ function renderAuditProgress(panel,run,now) {
   const valid=n=>Number.isFinite(n) && n>=0;
   const count=a.phase==='theorems' && valid(a.current);
   const modules=replayCounts(a.replay);
-  const current=modules?modules.value:a.current, total=modules?modules.total:a.total;
-  const known=(count||modules) && valid(current) && valid(total) && total>0 && current<=total;
+  const batches=run.stage==='audit' && auditBatches(a.batches);
+  const overall=modules||batches;
+  const current=overall?overall.value:a.current, total=overall?overall.total:a.total;
+  const known=(count||overall) && valid(current) && valid(total) && total>0 && current<=total;
   const age=valid(a.updated) && valid(now)?Math.max(0,Math.floor(now-a.updated)):0;
   const stale=age>=30;
   const details=[], times=[];
+  if(batches) details.push(batches.text);
   if(count) {
-    details.push(a.current+(known?' / '+a.total:'')+tr(' 个定理',' theorems'));
+    const knownCount=valid(a.total)&&a.total>0&&a.current<=a.total;
+    details.push((batches?tr('本批 ','This batch '):'')+a.current+(knownCount?' / '+a.total:'')+tr(' 个定理',' theorems'));
     if(valid(a.unfinished)) details.push(tr('未完成 ','Unfinished ')+a.unfinished);
     if(!stale && valid(a.speed) && a.speed>0) {
       details.push(a.speed.toLocaleString(undefined,{maximumSignificantDigits:3})+tr(' 个/秒',' theorems/s'));
-      if(known && valid(a.eta) && a.eta>0) details.push(tr('预计剩余 ','ETA ')+elapsed(Math.ceil(a.eta)));
+      if(knownCount && valid(a.eta) && a.eta>0)
+        details.push((batches?tr('本批预计剩余 ','Batch ETA '):tr('预计剩余 ','ETA '))+elapsed(Math.ceil(a.eta)));
     }
   }
   if(modules) details.push(modules.text);
@@ -613,15 +629,68 @@ function renderDetail(p,data) {
   const duration=relevant&&r.started ? elapsed(Math.max(0,(p.state==='RUNNING'?data.now:r.timestamp)-r.started)):'';
   $('duration').textContent=(checks?tr('自定义验证 ','Custom checks ')+checks+' · ':p.state==='RUNNING'&&progress?'Lake '+progress[1]+'/'+progress[2]+' · ':'')+duration;
   $('logsha').textContent=r.sha?tr('日志提交 ','Commit ')+short(r.sha)+' · '+attemptLabel(r.attempt):tr('暂无验证记录','No runs yet');
-  if(raw!==rendered) renderLogs();
+  const key=JSON.stringify([r.run_id,r.stage,data.log_truncated,dependencyWarningFiles(r)]);
+  $('logs')._original=data.log;
+  if(raw!==rendered || key!==$('logs')._warningKey) {
+    $('logs')._warningKey=key;
+    renderLogs();
+  }
   if(s.message && pressed($('follow'))) $('terminal').scrollTop=0;
 }
 function renderLogs() {
   rendered=raw;
-  $('logs').innerHTML=logMarkup(raw,pressed($('errors')));
+  $('logs').innerHTML=logView(raw,current()?.result,$('liveWarnings'),pressed($('errors')),!$('liveLogNotice').hidden);
   if(pressed($('follow'))) $('terminal').scrollTop=$('terminal').scrollHeight;
 }
-function logMarkup(raw,only) {
+function dependencyWarningFiles(run) {
+  const execution=run?.execution, files=execution?.dependency_warning_files;
+  const warnings=execution?.warnings||run?.audit?.warnings;
+  if(!Array.isArray(files) || (warnings?.policy==='all' && run?.options?.strict!==false)) return [];
+  return files;
+}
+function foldDependencyWarnings(text,files,truncated=false,stage='') {
+  if(!files.length) return {text,count:0};
+  const known=new Set(files), lines=text.split('\n'), visible=[];
+  const warning=/^warning(?:\([^()]*\))?:\s*(.+?\.lean):\d+:\d+:/i;
+  const reversed=/^(.+?\.lean):\d+:\d+:\s*warning(?:\([^()]*\))?:/i;
+  const important=/\b(?:error|uncaught|fatal|exception|fail(?:ed|ure)?|sorry(?:Ax)?|admit)\b|⊢|✖/i;
+  // A clipped tail may begin inside a large Lake build. Retain the partial first line.
+  const firstBoundary=truncated && lines.find(line=>/^(?:\$ |Build completed|\[\w+\])/.test(line));
+  let build=truncated && (stage==='build'||/^Build completed successfully/.test(firstBoundary));
+  let count=0,continuation=false;
+  for(const [i,line] of lines.entries()) {
+    if(i===0 && truncated) {visible.push(line);continue;}
+    if(line.startsWith('$ ') || /^(?:Build completed|\[\w+\]|PASS\b|FAIL\b)/.test(line))
+      build=/^\$ lake (?:--log-level=warning )?build(?: |$)/.test(line);
+    // Fold only explicitly classified Lake output. Preserve unknown and truncated records.
+    if(build && line.length<=16384 && !important.test(line)) {
+      const match=warning.exec(line)||reversed.exec(line);
+      if(match && known.has(match[1].replace(/^(?:\.\/)+/,''))) {
+        if(/^⚠\ufe0f?\s*\[\d+\/\d+\] (?:Built|Replayed) /.test(visible.at(-1)) && !important.test(visible.at(-1))) visible.pop();
+        count++;
+        continuation=true;
+        continue;
+      }
+      if(continuation && /^(?:\s*$|Hint: Replace the deprecated name:|Note: This linter can be disabled with |Instead of assuming it locally, please add a global instance with|\s[^:]*[\u0335\u0332]|\s*\x60instance : )/.test(line)) continue;
+    }
+    continuation=false;
+    visible.push(line);
+  }
+  return {text:visible.join('\n'),count};
+}
+function logView(text,run,button,only,truncated=run?.log_truncated) {
+  const id=run?.run_id||run?.id;
+  if(button._run!==id) {
+    button._run=id;
+    button.setAttribute('aria-expanded','false');
+  }
+  const folded=foldDependencyWarnings(text,dependencyWarningFiles(run),truncated,run?.stage);
+  button.hidden=!folded.count;
+  const open=button.getAttribute('aria-expanded')==='true';
+  button.textContent=(open?tr('折叠第三方警告','Collapse dependency warnings'):tr('展开第三方警告','Show dependency warnings'))+' · '+folded.count;
+  return logMarkup(open?text:folded.text,only,!open && folded.count>0);
+}
+function logMarkup(raw,only,folded=false) {
   const lines=raw.split('\n');
   const isError=t=>/(\berror\b|\bfail(ed|ure)?\b|^✖|fatal:|\bexception\b)/i.test(t);
   const isWarning=t=>/warning(?:\([^()]*\))?:|sorry|^⚠/i.test(t);
@@ -637,7 +706,9 @@ function logMarkup(raw,only) {
     }
     return '<span class="'+kind+'">'+esc(line)+'</span>\n';
   }).join('');
-  return content.trim()?content:only?tr('当前日志没有错误或警告','No errors or warnings in this log'):tr('等待验证日志…','Waiting for logs…');
+  if(content.trim()) return content;
+  if(folded) return tr('第三方警告已折叠','Dependency warnings are collapsed');
+  return only?tr('当前日志没有错误或警告','No errors or warnings in this log'):tr('等待验证日志…','Waiting for logs…');
 }
 async function mutate(action,data) {
   const result=await post(action,data);
@@ -1037,6 +1108,12 @@ $('queueJobs').onclick=e=>{
 };
 $('clearQueue').onclick=()=>changeQueue('clear');
 
+for(const [button,render] of [[$('liveWarnings'),renderLogs],[$('historyWarnings'),historicalLog]]) {
+  button.onclick=()=>{
+    button.setAttribute('aria-expanded',String(button.getAttribute('aria-expanded')!=='true'));
+    render();
+  };
+}
 $('errors').onclick=()=>{toggle($('errors'),!pressed($('errors')));renderLogs();};
 $('follow').onclick=()=>{toggle($('follow'),!pressed($('follow')));renderLogs();};
 $('copy').onclick=async()=>{
@@ -1053,7 +1130,7 @@ $('copy').onclick=async()=>{
 };
 $('download').onclick=()=>{
   const link=document.createElement('a');
-  link.href=URL.createObjectURL(new Blob([raw],{type:'text/plain'}));
+  link.href=URL.createObjectURL(new Blob([$('logs')._original??raw],{type:'text/plain'}));
   link.download=current().repo.replace('/','-')+'-'+short(current().result.sha)+'.log';
   link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);
 };
@@ -1508,7 +1585,8 @@ function showSection(active) {
 function historicalLog() {
   $('historyLogNotice').hidden=!detailRun?.log_truncated;
   const text=String(detailRun?.log||'').replace(/\x1b(?:\[[0-9;?]*[a-zA-Z]|\(B)/g,'').replace(/\r\n?/g,'\n');
-  if(text) $('historyLogs').innerHTML=logMarkup(text,pressed($('historicalErrors')));
+  $('historyWarnings').hidden=true;
+  if(text) $('historyLogs').innerHTML=logView(text,detailRun,$('historyWarnings'),pressed($('historicalErrors')));
   else $('historyLogs').textContent=detailRun?.state==='RUNNING'?tr('等待验证日志…','Waiting for logs…'):tr('本次验证未记录日志。','No log was recorded for this run.');
 }
 const failureTitles={
@@ -1542,6 +1620,11 @@ function failureMarkup(run,sha) {
   if(Number.isInteger(f.exit_code)) evidence.push(tr('退出码 ','Exit ')+f.exit_code);
   if(f.signal) evidence.push(f.signal_inferred?tr('疑似 ','possible ')+f.signal:f.signal);
   if(f.oom_kill_delta>0) evidence.push('cgroup oom_kill +'+f.oom_kill_delta);
+  const batches=stage==='audit' && auditBatches(run.audit?.batches||run.audit_progress?.batches);
+  if(batches) evidence.push(batches.text);
+  if(Number.isFinite(f.requested_bytes)) evidence.push(tr('申请 ','Requested ')+byteSize(f.requested_bytes));
+  if(Number.isFinite(f.peak_map_count)&&Number.isFinite(f.max_map_count))
+    evidence.push(tr('采样映射峰值 ','Peak sampled mappings ')+f.peak_map_count+' / '+f.max_map_count);
   const message={
     policy:tr('打开「证明审计」查看未通过的规则。','Open Proof audit to see the failed rules.'),
     memory_mapping:tr('请核对进程映射数、宿主机 vm.max_map_count 和内存使用情况。仅凭映射失败无法确定原因。','Check process mappings, host vm.max_map_count and memory usage. Mapping failure alone does not establish the cause.'),
@@ -1572,14 +1655,19 @@ function issueText(d,run) {
     d.truncated?truncatedLabel:''].filter(Boolean).join('\n');
 }
 function diagnosticMarkup(items,run) {
-  const groups=new Map();
+  const primary=new Map(), dependencies=new Map();
+  let count=0;
+  const all=(run?.execution?.warnings||run?.audit?.warnings)?.policy==='all' && run?.options?.strict!==false;
   items.forEach((d,index)=>{
+    const fold=!all && d.level==='warning' && d.origin==='dependency' && !d.proof_sensitive &&
+      !/\b(?:sorry(?:Ax)?|admit)\b/i.test(d.message+'\n'+(d.context||''));
+    if(fold) count++;
+    const groups=fold?dependencies:primary;
     if(!groups.has(d.file)) groups.set(d.file,[]);
     groups.get(d.file).push({d,index});
   });
   const labels={error:tr('错误','Error'),warning:tr('警告','Warning'),info:tr('信息','Info')};
-  const files=[...groups].sort((a,b)=>Number(b[1].some(x=>x.d.level==='error'))-Number(a[1].some(x=>x.d.level==='error')));
-  return files.map(([file,issues])=>{
+  const cardsFor=groups=>[...groups].sort((a,b)=>Number(b[1].some(x=>x.d.level==='error'))-Number(a[1].some(x=>x.d.level==='error'))).map(([file,issues])=>{
     const heading='<h3>'+esc(file||tr('运行时异常','Runtime exception'))+' <small>'+issues.length+'</small></h3>';
     const cards=issues.map(({d,index})=>{
       const path=issueLocation(d), location='<code>'+esc(path)+'</code>';
@@ -1598,15 +1686,21 @@ function diagnosticMarkup(items,run) {
     }).join('');
     return '<div class="issueGroup">'+heading+cards+'</div>';
   }).join('');
+  return cardsFor(primary)+(count?'<details class="dependencyIssues"><summary>'+
+    tr('第三方依赖警告','Dependency warnings')+' · '+count+'</summary>'+cardsFor(dependencies)+'</details>':'');
 }
 function renderDiagnostics(run) {
   const items=run.diagnostics||[];
   $('diagnosticsTab').textContent=tr('问题定位','Diagnostics')+(items.length?' · '+items.length:'');
-  const content=diagnosticMarkup(items,run)
-    || '<p class="message">'+esc(localizeError(run.summary)||tr('没有定位到具体源码行，可查看本次验证日志。','No source line identified. See the log for details.'))+'</p>';
+  const warnings=run.execution?.warnings||run.audit?.warnings;
+  const summary=warnings && (warnings.dependency||warnings.project||warnings.unknown)?warningSummary(warnings):'';
+  const content=summary+(diagnosticMarkup(items,run)
+    || '<p class="message">'+esc(localizeError(run.summary)||tr('没有定位到具体源码行，可查看本次验证日志。','No source line identified. See the log for details.'))+'</p>');
   const panel=$('diagnosticsSection');
   if(panel._renderedIssues!==content) {
+    const expanded=panel.querySelector('.dependencyIssues')?.open;
     panel.innerHTML=content;
+    if(expanded) panel.querySelector('.dependencyIssues')?.setAttribute('open','');
     panel._renderedIssues=content;
   }
 }
@@ -1774,6 +1868,7 @@ function renderAudit(audit) {
   const kernel={cancelled:names.CANCELLED,passed:tr('已通过','Passed'),failed:tr('失败','Failed'),disabled:tr('已关闭','Disabled'),unavailable:tr('工具不可用','Unavailable')};
   const mode=checkerModes[audit.leanchecker_mode];
   const incomplete=incompleteAudit(audit);
+  const batches=auditBatches(audit.batches);
   const stat=n=>incomplete || !Number.isFinite(n)?tr('未知','Unknown'):n;
   const stats=[
     [tr('定理','Theorems'),stat(audit.theorem_count)],[tr('未完成定理','Unfinished theorems'),stat(audit.unfinished_count)],
@@ -1781,6 +1876,7 @@ function renderAudit(audit) {
     [tr('内核复检','Kernel replay')+(mode?' · '+mode:''),kernel[audit.leanchecker]||tr('未执行','Not run')]
   ];
   panel.innerHTML='<div class="auditStats">'+stats.map(([label,n])=>'<div>'+esc(label)+'<b>'+esc(n)+'</b></div>').join('')+'</div>'+
+    (batches?'<p class="batchSummary">'+esc(batches.text)+'</p>':'')+
     warningSummary(audit.warnings)+
     (audit.toolchain==='v4.36.0' && [139,-11].includes(audit.leanchecker_exit_code??audit.replay?.exit_code)?replayAdvisory():'')+
     (incomplete?'<p class="message">'+tr('声明检查未完成，无法确认定理、公理及模块覆盖情况。','Declaration audit incomplete. Theorems, axioms and module coverage are unconfirmed.')+'</p>':proofPanel(audit,detailRun))+

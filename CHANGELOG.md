@@ -1,5 +1,12 @@
 # LeanHarbor milestones
 
+## LeanHarbor 1.1.2
+
+- Run declaration batches in separate processes and split failed file imports while keeping transitive dependencies, axiom checks, declaration locks and requested kernel replay.
+- Reduce mappings on Lean 4.37.1 by loading complete private declaration data without compiler IR for eligible modules on constrained hosts. No host tuning is required.
+- Show batch coverage, retries and warning counts in the dashboard and CLI/MCP. Collapse ordinary dependency warnings while keeping original logs and proof-sensitive diagnostics.
+- Allow confirmed Python interpreter changes for standard desktop MCP registrations. Preserve custom configurations and journal schema 7.
+
 ## LeanHarbor 1.1.1
 
 - Run the container and primary CI checks on Python 3.15. Retain Python 3.11 compatibility tests.

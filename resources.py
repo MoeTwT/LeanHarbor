@@ -155,3 +155,13 @@ def plan(limits, *, proc=Path("/proc"), cgroup=Path("/sys/fs/cgroup")):
         "max_map_count": _number(proc / "sys/vm/max_map_count") or None,
         "reasons": reasons,
     }
+
+
+def audit_batch_size(plan, setting="auto"):
+    """Limit direct roots per process. Transitive Lean imports remain mandatory."""
+    if setting not in ("", "auto"):
+        if not setting.isascii() or not setting.isdecimal() or len(setting) > 5 or not 1 <= int(setting) <= 65535:
+            raise ValueError("AUDIT_BATCH_SIZE must be auto or 1..65535")
+        return int(setting)
+    limit = plan.get("max_map_count") or 65530
+    return 512 if limit <= 65536 else 1024 if limit <= 131072 else 2048

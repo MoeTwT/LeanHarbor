@@ -157,6 +157,10 @@ class TestAudit(unittest.TestCase):
         compiled = run_audit(self.work, check, watch=watch, inspector=native)
         self.assertTrue(interpreted["declarations_complete"])
         self.assertEqual(compiled, interpreted)
+        batched = run_audit(self.work, check, watch=watch, batch_size=1)
+        self.assertEqual(batched.pop("batches"), dict(completed=2, total=2, modules_completed=2,
+                                                     modules_total=2, retries=0))
+        self.assertEqual(batched, interpreted)
         original = report
 
         base.write_text("theorem localFact : True := True.intro\n"
@@ -171,3 +175,28 @@ class TestAudit(unittest.TestCase):
                                          cwd=self.work, text=True, timeout=60).strip()
         available = (Path(prefix) / "bin" / "leanchecker").is_file()
         self.assertEqual(report["leanchecker"], "passed" if available else "unavailable")
+
+    @unittest.skipUnless(os.getenv("TEST_LEAN") == "1" and
+                         os.getenv("TEST_AUDIT_TOOLCHAIN", "").endswith(":v4.37.1"), "Lean 4.37.1")
+    def test_compact_private_imports(self):
+        def check(*cmd, replay_modules=()):
+            subprocess.run(cmd, cwd=self.work, check=True, timeout=120)
+
+        (self.work / "lean-toolchain").write_text(os.environ["TEST_AUDIT_TOOLCHAIN"] + "\n")
+        (self.work / "lakefile.toml").write_text(
+            'name = "Demo"\ndefaultTargets = ["Demo"]\n[[lean_lib]]\nname = "Demo"\n')
+        (self.work / "Demo").mkdir()
+        (self.work / "Demo/Base.lean").write_text(
+            "module\npublic axiom custom : True\npublic theorem fact : True := custom\n"
+            "private theorem hidden : True := by sorry\n")
+        (self.work / "Demo.lean").write_text(
+            "module\npublic import Demo.Base\npublic theorem usesFact : True := fact\n")
+        check("lake", "build")
+        watch = {"theorems": ["usesFact"]}
+        full = run_audit(self.work, check, watch=watch)
+        self.assertTrue(full["declarations_complete"], full)
+        self.assertEqual(full["unfinished_count"], 1)
+        compact = run_audit(self.work, check, watch=watch, compact=True, batch_size=1)
+        self.assertTrue(compact["declarations_complete"], compact)
+        self.assertEqual(compact.pop("batches")["completed"], 2)
+        self.assertEqual(compact, full)

@@ -18,6 +18,7 @@ _BOUNDARY = re.compile(
     r"|(?:[✖✔⚠ℹ⠁-⣿]\ufe0f?\s*)?\[[0-9]+/[0-9]+\]|✖ |✔ |⚠ |ℹ "
     r"|(?:PASS|FAIL|CANCELLED|INTERRUPTED)\b|Audit: |trace: |fatal: "
     r"|Some required targets logged failures:|Build completed\b|Building \S+ \()")
+PROOF_MARKER = re.compile(r"\b(?:sorry(?:Ax)?|admit)\b", re.I)
 _GOAL = re.compile(r"^[ \t]*⊢[ \t]*(.*)$")
 
 
@@ -46,6 +47,10 @@ def _header(line):
                     message=message[:MAX_MESSAGE], truncated=len(message) > MAX_MESSAGE)
     location = _LOCATION.match(line, prefix.end() if prefix else 0)
     if not location:
+        if prefix and prefix[1].lower() == "warning":
+            message = line[prefix.end():]
+            return dict(file="", line=0, column=0, level="warning",
+                        message=message[:MAX_MESSAGE], truncated=len(message) > MAX_MESSAGE)
         return None
     file, row, column = location.groups()
     file = re.sub(r"^(?:\./)+", "", file)
@@ -74,6 +79,17 @@ def _goals(context):
     return ["\n".join(parts).strip() for parts in goals]
 
 
+def diagnostic_priority(item):
+    """Smallest first. Omit ordinary dependency warnings before proof warnings."""
+    if item["level"] == "error":
+        return 0
+    if item["level"] != "warning":
+        return 4
+    if item.get("proof_sensitive"):
+        return 1
+    return 3 if item.get("origin") == "dependency" else 2
+
+
 def diagnostics(text, annotate=None):
     """Keep multiline hypotheses and goals, reserving space for late errors.
 
@@ -90,11 +106,9 @@ def diagnostics(text, annotate=None):
     def finish():
         if current is None:
             return
-        level = current["level"]
         if annotate:
             annotate(current)
-            if level == "warning" and current["origin"] == "dependency":
-                level = "dependency"
+        level = diagnostic_priority(current)
         if len(groups[level]) >= MAX_ITEMS or sizes[level] >= MAX_TEXT:
             return
         body = "\n".join(context).rstrip("\n")
@@ -107,6 +121,8 @@ def diagnostics(text, annotate=None):
         line = _ANSI.sub("", raw)
         stop = bool(_BOUNDARY.match(line))
         header = None if stop else _header(line)
+        if header and header["level"] == "warning" and PROOF_MARKER.search(line):
+            header["proof_sensitive"] = True
         if header or stop or _LEVEL.match(line):
             finish()
             current, start, context, size = header, i, [], 0
@@ -121,7 +137,7 @@ def diagnostics(text, annotate=None):
 
     selected = []
     total = 0
-    for level in ("error", "warning", "dependency", "info"):
+    for level in sorted(groups):
         for index, cost, item in groups[level]:
             if len(selected) >= MAX_ITEMS or total + cost > MAX_TEXT:
                 break

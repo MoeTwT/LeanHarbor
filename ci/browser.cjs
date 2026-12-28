@@ -272,6 +272,59 @@ const assert = require('node:assert/strict');
     for(const label of ['项目源码','第三方依赖','来源不明']) assert(auditUI.issues.includes(label));
     assert(!auditUI.issues.includes('<script>'));
     for(const label of ['构建警告','项目源码2','第三方依赖31','来源不明1','阻止通过3']) assert(auditUI.warningPanel.includes(label));
+    const batchUI=await p.evaluate(()=>{
+      const box=document.createElement('div');
+      const batches={completed:2,total:5,modules_completed:42,modules_total:100,retries:1};
+      const run={state:'RUNNING',stage:'audit',audit_progress:{phase:'theorems',current:3,total:4,speed:2,eta:1,batches}};
+      renderAuditProgress(box,run,0);
+      const live=box.textContent;
+      run.audit_progress={phase:'loading',batches:{...batches,total:6,retries:2}};
+      renderAuditProgress(box,run,0);
+      const split=box.textContent;
+      const failure=failureMarkup({failure:{kind:'memory_mapping',stage:'audit',peak_map_count:52867,max_map_count:65530},
+        audit:{batches}});
+      return {live,split,failure,invalid:auditBatches({...batches,modules_completed:105})};
+    });
+    for(const text of [batchUI.live,batchUI.split]) assert(text.includes('42.00%') && text.includes('已审计模块 42 / 100'));
+    assert(batchUI.live.includes('本批 3 / 4 个定理') && batchUI.live.includes('本批预计剩余'));
+    assert(batchUI.split.includes('已完成批次 2 / 6') && batchUI.split.includes('重试 2'));
+    assert(batchUI.failure.includes('内存映射失败') && batchUI.failure.includes('52867 / 65530') && batchUI.failure.includes('已完成批次 2 / 5'));
+    assert.equal(batchUI.invalid,null);
+    const warningUI=await p.evaluate(()=>{
+      const source='OAI/Some Path.lean',files=[source];
+      const text=['$ lake build','⚠ [2/3] Built OAI.Module (3.0s)',
+        'warning: ./'+source+':1:2: deprecated','Hint: Replace the deprecated name:',
+        source+':2:3: warning(linter): unused','error: '+source+':2:4: failed','⊢ False',
+        'warning: Local.lean:1:1: project','warning: unknown','warning: '+source+':3:4: sorryAx',
+        'uncaught exception: mapping','Build completed successfully','$ other','warning: '+source+':4:1: custom'].join('\n');
+      const tail='partial\n'+text.slice(13);
+      const clipped=foldDependencyWarnings(tail,files,true,'audit');
+      const run={id:'test',execution:{dependency_warning_files:files,warnings:{policy:'project'}}};
+      const button=document.createElement('button'),log=document.createElement('pre');
+      log.innerHTML=logView(text,run,button,false);
+      const compact=log.textContent,caption=button.textContent;
+      button.setAttribute('aria-expanded','true');
+      log.innerHTML=logView(text,run,button,false);
+      const expanded=log.textContent;
+      const box=document.createElement('div');
+      box.innerHTML=diagnosticMarkup(['dependency','project','unknown','dependency','dependency'].map((origin,i)=>({
+        level:i===3?'error':'warning',origin,proof_sensitive:i===4,message:'issue '+i,file:source
+      })),run);
+      const folded=box.querySelector('details');
+      return {compact,expanded,caption,original:text,open:folded.open,clipped,
+        indexes:[...folded.querySelectorAll('button')].map(b=>b.dataset.issue),
+        legacy:foldDependencyWarnings(text,[]).text,truncated:foldDependencyWarnings(text.slice(13),files).count,
+        strict:dependencyWarningFiles({execution:{dependency_warning_files:files,warnings:{policy:'all'}}}).length};
+    });
+    assert(warningUI.caption.includes('展开第三方警告 · 2'));
+    for(const text of ['deprecated','unused','Built OAI']) assert(!warningUI.compact.includes(text));
+    for(const text of ['failed','⊢ False','project','unknown','sorryAx','uncaught exception','custom']) assert(warningUI.compact.includes(text));
+    assert.equal(warningUI.expanded.trim(),warningUI.original);
+    assert.equal(warningUI.legacy,warningUI.original);
+    assert.equal(warningUI.clipped.count,2);
+    assert(warningUI.clipped.text.startsWith('partial') && warningUI.clipped.text.includes('custom'));
+    assert(!warningUI.open && !warningUI.truncated && !warningUI.strict);
+    assert.deepEqual(warningUI.indexes,['0']);
     const planUI=await p.evaluate(()=>{
       const box=document.createElement('details');
       box.innerHTML='<summary></summary><div></div>';
@@ -293,9 +346,9 @@ const assert = require('node:assert/strict');
     const specFile=p.waitForEvent('download');
     await p.click('#apiSpec');
     const spec=JSON.parse(require('node:fs').readFileSync(await (await specFile).path(),'utf8'));
-    assert.equal(spec.info.version,'1.1.1');
+    assert.equal(spec.info.version,'1.1.2');
     assert(spec.paths['/verify'].post);
-    assert.equal(await p.innerText('#appVersion'),'v1.1.1');
+    assert.equal(await p.innerText('#appVersion'),'v1.1.2');
     await snap('about100');
     await p.click('#dashboardNav');
     await p.click('#liveExecution > summary');

@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 1.1.1](CHANGELOG.md) · [Quick start](#quick-start) · [Deployment, upgrades and recovery](docs/OPERATIONS.md#english) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json)
+[Version 1.1.2](CHANGELOG.md) · [Quick start](#quick-start) · [Deployment, upgrades and recovery](docs/OPERATIONS.md#english) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -102,7 +102,11 @@ In strict mode, the default `project` policy blocks project warnings and unresol
 
 At admission, configured and scheduled thread counts become ceilings. The worker combines CPU affinity, quota, host available memory and cgroup headroom, discounting inactive file cache. It reserves 1 GiB and budgets 2 GiB per build thread and 4 GiB per replay thread, with a minimum of one and a single thread when memory is unknown. This heuristic cannot guarantee that an individual proof fits. The dashboard and history retain the decision.
 
-For at least 512 project modules with a mapping limit of 131072 or less, or an unknown limit, LeanHarbor tries compiling the same inspector with the project toolchain to avoid keeping frontend imports mapped. Preparation exit code 1 permits full interpreted inspection. A failing native inspection remains a failure. An 85% mapping warning leaves the host, module set, proof policies and replay requirements unchanged. Use Lake names in targets. Clear the branch target for the default build and supply the commit separately.
+The verify service starts a fresh declaration inspector process per batch. Set `AUDIT_BATCH_SIZE=auto` (default) or a maximum of 1–65535 direct modules. Auto selects 512 for unknown limits or up to 65536 mappings, 1024 up to 131072 and 2048 above. Each root still loads its transitive imports. A file mapping failure during import splits just that batch in two. A single root that cannot load fails the run. Crashes, timeouts and proof errors never trigger this split.
+
+For large scans on hosts with a low or unknown mapping limit, the verifier compiles the inspector once when possible. On Lean 4.37.1 it also supplies complete private declaration artifacts without compiler IR for eligible modules. Every batch must finish and its module and theorem inventory must agree before policy checks or checkpoint publication. Requested kernel replay still uses the original toolchain and the entire module set. No host configuration changes are required.
+
+The dashboard collapses ordinary third-party warnings with unambiguous sources by default. Expand them or download the retained raw log. Project warnings, ambiguous sources and proof-related messages remain visible.
 
 ## Branch resources and timeouts
 
@@ -146,7 +150,7 @@ Scripts must exist at the checked-out revision. Use relative .sh or .py paths, s
 For the published amd64 image, use the [prebuilt deployment steps](docs/OPERATIONS.md#choose-a-deployment). To build from source, use Docker Compose v2 and the commands below. Each proof repository needs a root `lean-toolchain` and `lakefile.toml` or `lakefile.lean`. Pin the toolchain and commit `lake-manifest.json` for reproducible dependencies.
 
 ```sh
-git clone --branch v1.1.1 https://github.com/MoeTwT/LeanHarbor.git
+git clone --branch v1.1.2 https://github.com/MoeTwT/LeanHarbor.git
 cd LeanHarbor
 cp .env.example .env
 chmod 600 .env
@@ -205,7 +209,7 @@ Set a separate random `API_TOKEN` of at least 32 characters, expose the service 
 
 ## Upgrade from an older deployment
 
-Follow the [backup, upgrade and rollback procedure](docs/OPERATIONS.md#upgrade-and-restore). Version 1.1.1 keeps journal schema 7 from 0.9.0. Upgrade all three services together with the same project name, data volumes and credentials. Existing registries take precedence over the initial repository environment. Check status from the source Compose directory after upgrading.
+Follow the [backup, upgrade and rollback procedure](docs/OPERATIONS.md#upgrade-and-restore). Version 1.1.2 keeps journal schema 7 from 0.9.0. Upgrade all three services together with the same project name, data volumes and credentials. Existing registries take precedence over the initial repository environment. Check status from the source Compose directory after upgrading.
 
 ```sh
 docker compose exec -T verify python3 /opt/harbor.py status

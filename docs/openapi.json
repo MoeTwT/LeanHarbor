@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "LeanHarbor verification API",
-    "version": "1.1.1",
+    "version": "1.1.2",
     "description": "Stable bearer API for trusted Lean repositories. Ignore unknown response fields. Timestamps are Unix seconds and duration_ms is in milliseconds."
   },
   "servers": [
@@ -1485,6 +1485,11 @@
                 ],
                 "minimum": 0
               },
+              "audit_batch_size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              },
               "max_map_count": {
                 "type": [
                   "integer",
@@ -1507,6 +1512,16 @@
                 ]
               }
             }
+          },
+          "warnings": {
+            "$ref": "#/components/schemas/WarningCounts"
+          },
+          "dependency_warning_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Source paths for dashboard log folding. Never infer warning totals from file counts."
           }
         }
       },
@@ -1534,10 +1549,7 @@
             "type": "string"
           },
           "audit_progress": {
-            "type": [
-              "object",
-              "null"
-            ]
+            "$ref": "#/components/schemas/AuditProgress"
           },
           "limits": {
             "type": [
@@ -1553,6 +1565,9 @@
               "object",
               "null"
             ]
+          },
+          "failure": {
+            "$ref": "#/components/schemas/Failure"
           }
         },
         "required": [
@@ -1855,10 +1870,7 @@
             ]
           },
           "failure": {
-            "type": [
-              "object",
-              "null"
-            ]
+            "$ref": "#/components/schemas/Failure"
           },
           "execution": {
             "$ref": "#/components/schemas/Execution"
@@ -1991,31 +2003,10 @@
             }
           },
           "warnings": {
-            "type": "object",
-            "properties": {
-              "policy": {
-                "enum": [
-                  "project",
-                  "all"
-                ]
-              },
-              "project": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "dependency": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "unknown": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "blocking": {
-                "type": "integer",
-                "minimum": 0
-              }
-            }
+            "$ref": "#/components/schemas/WarningCounts"
+          },
+          "batches": {
+            "$ref": "#/components/schemas/DeclarationBatches"
           }
         }
       },
@@ -2041,6 +2032,10 @@
                         "dependency",
                         "unknown"
                       ]
+                    },
+                    "proof_sensitive": {
+                      "type": "boolean",
+                      "description": "Proof-related warning such as sorry or admit. Retain even for dependencies."
                     }
                   }
                 }
@@ -2061,10 +2056,7 @@
                 ]
               },
               "audit_progress": {
-                "type": [
-                  "object",
-                  "null"
-                ]
+                "$ref": "#/components/schemas/AuditProgress"
               },
               "now": {
                 "type": "integer"
@@ -2501,6 +2493,111 @@
           "code",
           "error"
         ]
+      },
+      "DeclarationBatches": {
+        "type": "object",
+        "description": "Checked declaration batches. Splitting a failed batch increases total. Use modules_completed and modules_total across retries. Completion does not imply kernel replay or an overall pass.",
+        "properties": {
+          "completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "modules_completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "modules_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "retries": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AuditProgress": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "Live verifier progress. With batches present, theorem counters refer to the current batch.",
+        "properties": {
+          "batches": {
+            "$ref": "#/components/schemas/DeclarationBatches"
+          }
+        }
+      },
+      "WarningCounts": {
+        "type": "object",
+        "properties": {
+          "policy": {
+            "enum": [
+              "project",
+              "all"
+            ]
+          },
+          "project": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dependency": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "blocking": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "Failure": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "memory_mapping indicates a file mapping failure. A sampled peak alone does not establish limit exhaustion or an OOM kill.",
+        "properties": {
+          "requested_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "peak_map_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "max_map_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "oom_kill_delta": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string"
+          }
+        }
       }
     }
   }

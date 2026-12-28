@@ -4,6 +4,7 @@ Compiled project and in-repository path package modules are imported as roots. L
 own collectAxioms follows dependencies into imported libraries. This report is a
 diagnostic, not evidence that the project imported every intended source file.
 """
+from collections import deque
 import json
 from pathlib import Path
 import re
@@ -133,8 +134,7 @@ def inspectModules (mods : Array Name) (watch : Array String)
   let mut budget := 128 * 1024 * 1024
   let mut statements := #[]
   let env ← getEnv
-  let mut thms : NameSet := {}
-  let mut total := 0
+  let mut expected := #[]
   let mut declared := #[]
   let mut holes := #[]
   for mod in mods do
@@ -147,12 +147,12 @@ def inspectModules (mods : Array Name) (watch : Array String)
         | .defnInfo d => statements := statements.push (← statement c "definition" (some d.value))
         | _ => pure ()
       if c matches .thmInfo _ then
-        thms := thms.insert c.name
-        total := total + 1
+        expected := expected.push (mod.toString, c.name.toString)
       else if c matches .axiomInfo _ then
         declared := declared.push c.name.toString
       else if c.getUsedConstantsAsSet.contains `sorryAx then
         holes := holes.push c.name.toString
+  let total := expected.size
   auditLog s!"Found {total} theorems. Checking axiom dependencies"
   let start ← IO.monoMsNow
   let mut unfinished := 0
@@ -166,7 +166,9 @@ def inspectModules (mods : Array Name) (watch : Array String)
           budget ← writeKeys h thm budget
         let ax ← collectAxioms c.name
         let used := c.getUsedConstantsAsSet.toList
-        let deps := used.filter (fun d => thms.contains d)
+        -- A direct dependency may belong to a different batch. Restrict to
+        -- project theorem names only after the entire scan has succeeded.
+        let deps := used.filter (fun d => (env.find? d).any (· matches .thmInfo _))
         let direct := used.filter (fun d => ax.contains d)
         rows := rows.push (Json.mkObj ((← theoremInfo c) ++ [
           ("name", toJson c.name.toString), ("module", toJson mod.toString),
@@ -180,6 +182,7 @@ def inspectModules (mods : Array Name) (watch : Array String)
           theoremProgress rows.size total unfinished start
   auditLog s!"Writing report | theorems {rows.size} | unfinished {unfinished} | unfinished definitions {holes.size}"
   return Json.mkObj [
+    ("expected", toJson expected),
     ("theorems", toJson rows),
     ("statements", toJson statements),
     ("declared_axioms", toJson declared),
@@ -193,6 +196,20 @@ def main (args : List String) : IO Unit := do
   auditLog s!"Loading {mods.size} Lean modules"
   let env ← importModules (mods.map fun mod => { module := mod }) {}
   auditLog "Modules loaded. Scanning declarations"
+  let seenPath : System.FilePath := input ++ ".seen"
+  if ← seenPath.pathExists then
+    -- Detect conflicting imports even when two roots never share an environment.
+    let mut known : Std.HashSet String := {}
+    for name in ← IO.FS.lines seenPath do
+      known := known.insert name
+    let h ← IO.FS.Handle.mk (output ++ ".names") .write
+    for i in [:env.header.moduleNames.size] do
+      let name := env.header.moduleNames[i]!.toString
+      if !known.contains name then
+        let names := env.header.moduleData[i]!.constants.map (·.name.toString)
+        h.putStrLn (toJson (name, names)).compress
+    h.putStrLn (toJson (env.header.moduleNames.map Name.toString)).compress
+    h.flush
   let watchPath : System.FilePath := input ++ ".watch"
   let watch ← if ← watchPath.pathExists then IO.FS.lines watchPath else pure #[]
   let keys ← try
@@ -202,8 +219,32 @@ def main (args : List String) : IO Unit := do
     { fileName := input, fileMap := default } { env }
   let available ← (root / "bin" / "leanchecker").pathExists
   IO.FS.writeFile output (Json.mkObj [
+    ("scanned", toJson (mods.map Name.toString)),
     ("declarations", report), ("checker_available", toJson available)]).compress
   auditLog "Declaration report written"
+"""
+
+
+# Lean 4.37.1 separates compiler IR from declaration data. Keep the full
+# private view and all three olean parts. The standalone replay never uses
+# this artifact map. Other toolchains use their default import path.
+_COMPACT_IMPORT = r"""
+  let mut arts : NameMap ImportArtifacts := {}
+  let mut candidates ← IO.FS.lines (input ++ ".artifacts")
+  let lib := root / "lib" / "lean"
+  for path in ← lib.walkDir do
+    if path.toString.endsWith ".olean.private" then
+      let mod ← moduleNameOfFileName (path.withExtension "") (some lib)
+      candidates := candidates.push mod.toString
+  for line in candidates do
+    let mod := line.toName
+    let file ← try findOLean mod catch _ => continue
+    let server : System.FilePath := file.toString ++ ".server"
+    let priv : System.FilePath := file.toString ++ ".private"
+    if (← server.pathExists) && (← priv.pathExists) then
+      arts := arts.insert mod (.ofArrays #[#[file, server, priv], #[]])
+  auditLog s!"Full private declaration imports without compiler IR for {arts.size} candidates"
+  let env ← importModules (mods.map fun mod => { module := mod }) {} (arts := arts)
 """
 
 
@@ -238,8 +279,126 @@ def compile_inspector(check, helper):
     return ("lake", "env", str(binary))
 
 
+class MappingFailure(RuntimeError):
+    """Only a confirmed failed file mapping during import can split a batch."""
+
+
+def _check_imports(path, known, owners):
+    # Each new module is indexed exactly once. Common imports were already
+    # conflict-checked by Lean. Reject collisions across disjoint environments.
+    added = set()
+    overlaps = []
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            item = json.loads(line)
+            if isinstance(item, list) and all(isinstance(n, str) for n in item):
+                closure = set(item)
+                if stream.read() or closure - known != added:
+                    break
+                for name, previous, module in overlaps:
+                    if previous not in closure:
+                        raise ValueError(f"Ambiguous declaration across batches: {name} ({previous}, {module})")
+                known.update(added)
+                return closure
+            if not isinstance(item, list) or len(item) != 2:
+                break
+            module, names = item
+            if not isinstance(module, str) or module in added or module in known or not isinstance(names, list):
+                break
+            added.add(module)
+            for name in names:
+                if not isinstance(name, str):
+                    raise ValueError("Invalid imported declaration name")
+                previous = owners.setdefault(name, module)
+                if previous in known:
+                    # May also be an equivalent theorem. Without a joint Lean
+                    # import there is no evidence that the two are compatible.
+                    overlaps.append((name, previous, module))
+    raise ValueError("Incomplete batch import index")
+
+
+def _inspect(helper, modules, check, inspector, watch, batch_size, report, progress):
+    size = batch_size or len(modules)
+    pending = deque(modules[i:i + size] for i in range(0, len(modules), size))
+    state = dict(completed=0, total=len(pending), modules_completed=0,
+                 modules_total=len(modules), retries=0)
+    merged = dict(theorems=[], statements=[], declared_axioms=[], unfinished_definitions=[])
+    known, owners, names = set(), {}, set()
+    available = None
+    completed = []
+    source, result = helper.parent / "modules", helper.parent / "report.json"
+    keys = Path(str(result) + ".keys")
+    index = Path(str(result) + ".names")
+    if watch:
+        source.with_suffix(".watch").write_text("\n".join([*watch.get("theorems", []), *watch.get("definitions", [])]))
+    while pending:
+        batch = pending.popleft()
+        if state["total"] > 1:
+            report["batches"] = state
+            source.with_suffix(".seen").write_text("\n".join(sorted(known)))
+            if progress:
+                progress(state.copy())
+        for path in (result, keys, index):
+            path.unlink(missing_ok=True)
+        source.write_text("\n".join(batch) + "\n")
+        try:
+            if inspector:
+                inspector(helper, source, result, len(modules))
+            else:
+                check("lake", "env", "lean", "--run", str(helper), str(source), str(result))
+        except MappingFailure as exc:
+            if len(batch) == 1:
+                raise MappingFailure(f"{exc} Single module and its imports: {batch[0]}") from exc
+            mid = len(batch) // 2
+            pending.extendleft((batch[mid:], batch[:mid]))
+            state["retries"] += 1
+            state["total"] += 1
+            continue
+        data = json.loads(result.read_text())
+        if not isinstance(data, dict) or type(data.get("checker_available")) is not bool:
+            raise ValueError("Invalid inspector result")
+        if available is not None and available != data["checker_available"]:
+            raise ValueError("Inconsistent checker availability between batches")
+        available = data["checker_available"]
+        decl = data.get("declarations")
+        if not isinstance(decl, dict) or not isinstance(decl.get("theorems"), list):
+            raise ValueError("Missing declaration report")
+        rows = decl["theorems"]
+        if state["total"] > 1:
+            if data.get("scanned") != batch or not all(isinstance(decl.get(k), list) for k in merged):
+                raise ValueError("Incomplete declaration batch")
+            closure = _check_imports(index, known, owners)
+            if not closure.issuperset(batch):
+                raise ValueError("Missing module in batch import index")
+            if decl.get("expected") != [[r.get("module"), r.get("name")] for r in rows if isinstance(r, dict)]:
+                raise ValueError("Theorem inventory does not match scanned declarations")
+            scope = set(batch)
+            for row in rows:
+                if (not isinstance(row, dict) or not isinstance(row.get("module"), str) or row["module"] not in scope
+                        or not isinstance(row.get("name"), str) or not row["name"] or row["name"] in names
+                        or owners.get(row["name"]) != row["module"]
+                        or any(not isinstance(row.get(key), list) or not all(isinstance(n, str) for n in row[key])
+                               for key in ("dependencies", "axioms", "direct_axioms"))
+                        or row.get("unfinished") is not ("sorryAx" in row["axioms"])):
+                    raise ValueError("Invalid or duplicate theorem in declaration batch")
+                names.add(row["name"])
+        read_fingerprints(keys, rows)
+        for field in merged:
+            merged[field].extend(decl.get(field, []))
+        completed.extend(batch)
+        state["completed"] += 1
+        state["modules_completed"] += len(batch)
+    if completed != modules or state["completed"] != state["total"]:
+        raise ValueError("Incomplete declaration audit")
+    project = {row.get("name") for row in merged["theorems"]}
+    for row in merged["theorems"]:
+        if "dependencies" in row:
+            row["dependencies"] = [n for n in row["dependencies"] if n in project]
+    return merged, available
+
+
 def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=None, policy_check=None,
-              checkpoint=None, on_checkpoint=None, inspector=None) -> dict:
+              checkpoint=None, on_checkpoint=None, inspector=None, batch_size=None, progress=None, compact=False) -> dict:
     """Call check(*argv) in work, using the same timeout and logs as the build."""
     if mode not in ("yes", "no", "auto"):
         raise ValueError("Expected leanchecker mode auto, yes or no")
@@ -271,19 +430,17 @@ def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=N
                 notify("miss", "audit", checkpoint.reason)
             with tempfile.TemporaryDirectory(prefix="leanharbor-") as tmp:
                 helper = Path(tmp) / "Inspect.lean"
-                source, result = Path(tmp) / "modules", Path(tmp) / "report.json"
-                helper.write_text(_INSPECTOR)
-                if watch:
-                    names = [*watch.get("theorems", []), *watch.get("definitions", [])]
-                    source.with_suffix(".watch").write_text("\n".join(names))
-                source.write_text("\n".join(modules) + "\n")
-                if inspector:
-                    inspector(helper, source, result, len(modules))
-                else:
-                    check("lake", "env", "lean", "--run", str(helper), str(source), str(result))
-                data = json.loads(result.read_text())
-                read_fingerprints(Path(str(result) + ".keys"), data["declarations"]["theorems"])
-            report.update(data["declarations"])
+                code = _INSPECTOR
+                if compact and (len(modules) >= 512 or (batch_size and len(modules) > batch_size)):
+                    candidates = set(modules)
+                    for lib in (work / ".lake/packages").glob("*/.lake/build/lib/lean"):
+                        for path in lib.rglob("*.olean.private"):
+                            candidates.add(".".join(path.relative_to(lib).with_suffix("").with_suffix("").parts))
+                    (helper.parent / "modules.artifacts").write_text("\n".join(sorted(candidates)))
+                    code = code.replace("  let env ← importModules (mods.map fun mod => { module := mod }) {}", _COMPACT_IMPORT)
+                helper.write_text(code)
+                declarations, available = _inspect(helper, modules, check, inspector, watch, batch_size, report, progress)
+            report.update(declarations)
             report["statements"] = fingerprint_statements(report.get("statements", []))
             rows = report["theorems"]
             for row in rows:
@@ -296,7 +453,6 @@ def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=N
             report["theorem_count"] = len(rows)
             report["unfinished_count"] = sum(t["unfinished"] for t in rows)
             report["axioms"] = sorted({a for t in rows for a in t["axioms"]})
-            available = data["checker_available"]
         if policy_check:
             report["policy"] = policy_check(report)
         if (report.get("policy", {}).get("violations") or
@@ -330,7 +486,7 @@ def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=N
             report["leanchecker"] = "cancelled"
         exc.report = report
         raise
-    except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as exc:
+    except (subprocess.SubprocessError, OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
         if report["leanchecker"] == "failed" and isinstance(exc, subprocess.CalledProcessError):
             report["leanchecker_exit_code"] = exc.returncode
             if exc.returncode in (139, -11):

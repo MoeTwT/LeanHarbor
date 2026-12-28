@@ -11,7 +11,7 @@ import time
 import zlib
 
 from warning_policy import Sources
-from lean_diagnostics import MAX_ITEMS, diagnostics, github_source_url
+from lean_diagnostics import MAX_ITEMS, diagnostic_priority, diagnostics, github_source_url
 
 
 SCHEMA = """
@@ -62,7 +62,7 @@ def merge_diagnostics(text, first_error=None, work_root=None):
     if first_error and first_error not in items:
         items.insert(0, dict(first_error))
         if len(items) > MAX_ITEMS:
-            drop = next((i for i in reversed(range(len(items))) if items[i]["level"] != "error"), -1)
+            drop = max(reversed(range(len(items))), key=lambda i: diagnostic_priority(items[i]))
             items.pop(drop)
     return items
 
@@ -77,9 +77,12 @@ def source_links(items, repo, sha):
     return items
 
 
-def timed(row):
+def timed(row, *, detail=False):
     result = dict(row)
     result["execution"] = json.loads(result["execution"] or "null")
+    if not detail and isinstance(result["execution"], dict):
+        # The fold index is only useful alongside actual log text.
+        result["execution"].pop("dependency_warning_files", None)
     result["options"] = json.loads(result["options"]) if result["options"] else None
     result["failure"] = json.loads(result["failure"]) if result["failure"] else None
     result["log_truncated"] = bool(result["log_truncated"])
@@ -504,7 +507,7 @@ class Journal:
             # Older releases stored just the header. Reconstruct only from retained output.
             if items and "context" not in items[0] and log:
                 items = diagnostics(log) or items
-            return timed(row) | dict(
+            return timed(row, detail=True) | dict(
                 dependencies_info=json.loads(deps[0]) if deps else None,
                 limits=json.loads(limits[0]) if limits else None,
                 log=log,

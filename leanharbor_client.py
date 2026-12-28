@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Required, TypedDict
 from urllib.parse import urlencode, urlsplit
 
-CLIENT_VERSION = "1.1.1"
+CLIENT_VERSION = "1.1.2"
 EXPORT_TYPES = {"html": "text/html", "md": "text/markdown", "json": "application/json",
                 "svg": "image/svg+xml"}
 INLINE_LIMIT = 64 * 1024
@@ -227,20 +227,32 @@ def dependency_snapshot(info, *extra_fields):
     return snapshot
 
 
-def summary_diagnostics(items):
-    """Keep potentially blocking evidence ahead of dependency noise when clipping."""
-    if len(items) <= 40:
-        return items
-
-    def priority(item):
+def summary_diagnostics(items, *, sample_dependencies=False):
+    """Prioritize proof evidence. Only sample explicitly non-blocking sources."""
+    errors, sensitive, project_or_unknown, dependencies, other = [], [], [], [], []
+    for item in items:
         if item.get("level") == "error":
-            return 0
-        if item.get("level") == "warning":
-            # Older servers may not supply an origin. Never infer it from the path.
-            return 2 if item.get("origin") == "dependency" else 1
-        return 3
+            errors.append(item)
+        elif item.get("level") != "warning":
+            other.append(item)
+        elif item.get("proof_sensitive") or re.search(
+                r"\b(?:sorry(?:Ax)?|admit)\b", str(item.get("message", "")), re.IGNORECASE):
+            # Older servers do not flag sorry/admit. Never sample these as ordinary noise.
+            sensitive.append(item)
+        elif item.get("origin") == "dependency":
+            dependencies.append(item)
+        else:
+            project_or_unknown.append(item)
+    if sample_dependencies:
+        dependencies = dependencies[:3]
+    return (errors + sensitive + project_or_unknown + dependencies + other)[:40]
 
-    return sorted(items, key=priority)[:40]
+
+def trim_execution(record):
+    """The dashboard's log-folding index can contain many paths. Keep raw log text."""
+    execution = record.get("execution")
+    if isinstance(execution, dict):
+        execution.pop("dependency_warning_files", None)
 
 
 class Client:
@@ -356,6 +368,7 @@ class Client:
                 if isinstance(item, dict):
                     item.pop("request", None)
                     item.pop("dependencies_info", None)
+                    trim_execution(item)
         return projects
 
     def _selected(self, repo, branch, id, *, trial=False):
@@ -390,6 +403,8 @@ class Client:
             row.update(run_id=result.get("run_id"), run_state=result.get("state"), sha=result.get("sha"),
                        stage=result.get("stage"), resource_plan=section(execution, "resource_plan") or None,
                        verifier_memory=section(project, "verifier_memory") or None,
+                       batches=section(progress, "batches") or None,
+                       warnings=section(execution, "warnings") or None,
                        sample=sample or None, map_pressure_percent=percent, map_warning=warning,
                        failure=section(result, "failure") or None)
             rows.append(row)
@@ -421,7 +436,7 @@ class Client:
                     items = [item for item in trial.get("diagnostics") or [] if isinstance(item, dict)]
                     upgrade["diagnostics"] = [
                         {k: v[:1024] if isinstance(v, str) else v for k, v in item.items()
-                         if k in ("file", "line", "column", "level", "origin", "message", "context")}
+                         if k in ("file", "line", "column", "level", "origin", "proof_sensitive", "message", "context")}
                         for item in summary_diagnostics(items)]
                 row["upgrade"] = upgrade
             rows.append(row)
@@ -542,10 +557,15 @@ class Client:
             items = []
         if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
             raise ClientError("Invalid report diagnostics")
-        if len(items) > 40:
+        trim_execution(report)
+        audit = section(report, "audit")
+        counts = section(section(report, "execution"), "warnings") or section(audit, "warnings")
+        selected = summary_diagnostics(items, sample_dependencies=counts.get("policy") == "project")
+        if len(selected) < len(items):
             report["diagnostics_truncated"] = True
-        report["diagnostics"] = summary_diagnostics(items)
-        if audit := section(report, "audit"):
+            report["diagnostics_omitted"] = len(items) - len(selected)
+        report["diagnostics"] = selected
+        if audit:
             report["audit"] = {k: v for k, v in audit.items()
                                if k not in ("theorems", "modules", "statements")}
             policy = section(audit, "policy")
@@ -704,7 +724,8 @@ TOOLS: dict[str, tuple[str, dict[str, Argument], list[str]]] = {
                   "On 0.8.0+, schedule shows current eligibility and result.execution records checkpoint reuse. "
                   "Use result.run_id with leanharbor_report. Do not poll the project id."), {}, []),
     "resources": (("Read verifier memory, run resource plan (1.1.0+), live process sample, mapping "
-                   "pressure and failure evidence. map_warning signals at least 85 percent usage, not a proof "
+                   "pressure, live declaration batches, warning counts and failure evidence. "
+                   "map_warning signals at least 85 percent usage, not a proof "
                    "failure. Missing measurements are null. Use run_id with leanharbor_report for history."),
                   PROJECT_FILTERS, []),
     "versions": (("Read Lean and Mathlib versions, branch and run dependencies, and isolated upgrade trials. "
@@ -756,7 +777,10 @@ TOOLS: dict[str, tuple[str, dict[str, Argument], list[str]]] = {
                 "On 0.8.0+, execution includes stage_seconds and the source runs of reused stages. "
                 "Check audit_progress for live updates and audit.policy for statement changes, axiom dependencies and coverage. "
                 "On 1.1.1+, audit.warnings records policy and counts, and diagnostic origin identifies project, dependency or unknown. "
-                "Summaries prioritize errors and project or unknown warnings. Use full for all retained diagnostics, statement text and source lists."),
+                "On 1.1.2+, audit_progress.batches tracks modules_completed/modules_total across retries. "
+                "Theorem progress is per batch. Check audit.batches, audit.declarations_complete, replay and final state. "
+                "failure.kind=memory_mapping does not establish OOM. Summaries sample ordinary dependency warnings "
+                "under project policy. Use full for all retained diagnostics, statement text and source lists."),
                {"id": STRING, "full": {"type": "boolean"}}, ["id"]),
     "verify": (("Queue verification of an already pushed, trusted commit on a monitored branch. "
                 "Scheduling may delay admission. Paper mode bypasses audit and replay checkpoints. "
