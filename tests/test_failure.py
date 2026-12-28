@@ -97,6 +97,28 @@ class FailureIntegration(unittest.TestCase):
         self.assertEqual(harbor.read(w.result)["failure"], report["failure"])
         return report["failure"]
 
+    def test_failed_mapping_with_incomplete_counts(self):
+        chunks = ("uncaught exception: failed to allocate 39032952 bytes for file 'Demo.olean.private' ",
+                  "after mapping it failed: Cannot allocate memory\n")
+        result = self.exercise(("lake", "env", "lean"), chunks=chunks)
+        self.assertEqual(result["kind"], "memory_mapping")
+        self.assertEqual(result["requested_bytes"], 39032952)
+        row = self.w.journal.detail(self.w.run_id)
+        self.assertFalse(row["audit"]["declarations_complete"])
+        self.assertIn("vm.max_map_count", row["summary"])
+        self.assertNotIn("0 unfinished", row["log"])
+        for code, peak, kind in [(1, 65530, "mapping_limit"), (1, 65529, "memory_mapping"), (139, 65530, "segfault")]:
+            outcome = failure.classify("audit", sp.CalledProcessError(code, ["lean"]), output="".join(chunks),
+                                       resources=dict(peak_map_count=peak, max_map_count=65530))
+            self.assertEqual(outcome["kind"], kind)
+
+    def test_replay_allocation_keeps_exit_status(self):
+        result = self.exercise(("lake", "env", "leanchecker"), chunks=["uncaught exception: failed to allocate 23 bytes"])
+        self.assertEqual(result["kind"], "memory_allocation")
+        report = self.w.journal.detail(self.w.run_id)["audit"]
+        self.assertEqual(report["leanchecker_exit_code"], 1)
+        self.assertEqual(report["replay"]["exit_code"], 1)
+
     def test_audit_and_replay_wrappers(self):
         inspector = ("lake", "env", "lean")
         replay = ("lake", "env", "leanchecker")

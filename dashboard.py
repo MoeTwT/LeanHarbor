@@ -353,12 +353,13 @@ def theorem_page(query):
 def live_memory(run, memory):
     """Use the dashboard snapshot only for live views. Keep checker samples on disk."""
     progress = run.get("audit_progress")
-    if run.get("state") != "RUNNING" or not progress or progress.get("phase") != "replay":
+    if run.get("state") != "RUNNING" or not progress:
         return
-    replay = progress.get("replay")
+    key = "replay" if progress.get("phase") == "replay" else "resources"
+    replay = progress.get(key)
     if isinstance(replay, dict):
         snapshot = memory or {}
-        progress["replay"] = dict(replay, memory_bytes=snapshot.get("memory_bytes"),
+        progress[key] = dict(replay, memory_bytes=snapshot.get("memory_bytes"),
                                   memory_limit_bytes=snapshot.get("memory_limit_bytes"),
                                   memory_sampled_at=snapshot.get("timestamp"),
                                   limit_status=snapshot.get("limit_status"))

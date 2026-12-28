@@ -10,7 +10,7 @@ import zlib
 
 import dashboard
 import harbor
-from journal import SCHEMA
+from journal import SCHEMA, merge_diagnostics
 from leanharbor_client import Client
 
 
@@ -69,6 +69,44 @@ class DiagnosticReports(unittest.TestCase):
         a, b = dashboard.report(rid)["diagnostics"]
         self.assertEqual(a["source_url"], self.url)
         self.assertNotIn("source_url", b)
+
+    def test_package_links_and_exception_survive_report_storage(self):
+        rid = self.start()
+        package = self.root / "vendor/CyclicHeight"
+        (package / "OAI").mkdir(parents=True)
+        (package / "OAI/A.lean").touch()
+        (package / "OAI/Shared.lean").touch()
+        (self.root / "OAI").mkdir()
+        (self.root / "OAI/Shared.lean").touch()
+        (self.root / "lake-manifest.json").write_text(json.dumps(
+            {"packages": [{"type": "path", "dir": "vendor/CyclicHeight"}]}))
+        message = "uncaught exception: failed to allocate memory"
+        log = ("warning: OAI/A.lean:4:3: lint\nwarning: OAI/Shared.lean:2:1: ambiguous\n"
+               f"warning: {self.root}/OAI/Shared.lean:3:1: known\n" + message)
+        self.db.finish(rid, "FAIL", 12, log, None, "", work_root=self.root)
+        (self.root / "lake-manifest.json").unlink()
+        report = self.db.detail(rid)
+        self.assertEqual(report["summary"], message)
+        a, ambiguous, known, runtime = report["diagnostics"]
+        self.assertEqual(a["file"], "vendor/CyclicHeight/OAI/A.lean")
+        self.assertEqual(a["source_url"], self.url.replace("Lib/A.lean#L12", "vendor/CyclicHeight/OAI/A.lean#L4"))
+        self.assertNotIn("source_url", ambiguous)
+        self.assertEqual(known["source_url"], self.url.replace("Lib/A.lean#L12", "OAI/Shared.lean#L3"))
+        self.assertNotIn("source_url", runtime)
+
+    def test_rotated_error_and_late_exception_share_diagnostic_budget(self):
+        first = merge_diagnostics(self.text)[0]
+        log = "warning: OAI/A.lean:1:1: lint\n" * 1229 + "uncaught exception: failed to allocate memory"
+        items = merge_diagnostics(log, first)
+        self.assertEqual(len(items), 200)
+        self.assertEqual(items[0], first)
+        self.assertEqual(items[-1]["message"], "uncaught exception: failed to allocate memory")
+
+    def test_bad_manifest_does_not_prevent_finalization(self):
+        rid = self.start()
+        (self.root / "lake-manifest.json").write_text("{")
+        self.db.finish(rid, "FAIL", 12, self.text, None, "", work_root=self.root)
+        self.assertEqual(self.db.detail(rid)["diagnostics"][0]["source_url"], self.url)
 
     def test_migrate_v4_recover_context_without_guessing_reason(self):
         with sqlite3.connect(self.db.path) as db:

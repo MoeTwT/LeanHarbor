@@ -234,7 +234,7 @@ def run_audit(work: Path, check, mode: str = "auto", *, fail_fast=False, watch=N
     """Call check(*argv) in work, using the same timeout and logs as the build."""
     if mode not in ("yes", "no", "auto"):
         raise ValueError("Expected leanchecker mode auto, yes or no")
-    report = dict(modules=[], theorem_count=0, unfinished_count=0, axioms=[],
+    report = dict(modules=[], declarations_complete=False, theorem_count=0, unfinished_count=0, axioms=[],
                   declared_axioms=[], unfinished_definitions=[], theorems=[],
                   leanchecker="disabled" if mode == "no" else "not_run",
                   ok=False, errors=[])
@@ -412,10 +412,10 @@ class AuditProgress:
         self.counting = None
         self.current = self.total = self.unfinished = None
         self.buffer = ""
+        self.stats = self.last_sample = self.last_live = None
         if stage == "replay":
             self.warn_seconds = warn_seconds
             self.coverage = ReplayCoverage(modules, toolchain)
-            self.stats = self.last_sample = self.last_live = None
             self.replay = dict(**self.coverage.counts(), budget_seconds=budget, deadline=deadline,
                                last_module=None, announcements=0, warned=False,
                                timeout=False, exit_code=None, sampled_at=None,
@@ -427,7 +427,7 @@ class AuditProgress:
         self.tick(force=True)
 
     def attach(self, pid):
-        self.stats = ReplayStats(pid)
+        self.stats = ReplayStats(pid, inspector=True) if self.kind == "audit" else ReplayStats(pid)
 
     def finish(self, exit_code, timeout):
         # An exited process disappears from procfs. Retain the timestamp of the
@@ -511,15 +511,19 @@ class AuditProgress:
         beat = now - self.last_beat >= 10
         elapsed, idle = int(now - self.started), int(now - self.changed)
         extra = {}
+        sample = None
+        if self.stats and (self.last_sample is None or now - self.last_sample >= 2):
+            self.last_sample = now
+            sample = self.stats.sample()
+            if sample["sampled_at"] is not None:
+                self.last_live = sample
+            force = True
+        if self.kind == "audit" and self.last_live:
+            extra["resources"] = self.last_live.copy()
         if self.phase == "replay":
             r = self.replay
-            if self.stats and (self.last_sample is None or now - self.last_sample >= 2):
-                self.last_sample = now
-                sample = self.stats.sample()
+            if sample:
                 r.update(sample)
-                if sample["sampled_at"] is not None:
-                    self.last_live = sample
-                force = True
             if idle >= self.warn_seconds and not r["warned"]:
                 self.log(f"\n[Replay] Warning: no new module announcement for {idle}s."
                          " Replay continues. Check CPU and memory.\n")
@@ -538,6 +542,12 @@ class AuditProgress:
             count = f" | {self.current}/{self.total}" if self.total is not None else ""
             if self.phase == "replay":
                 count += self.module_summary() + f" | {self.resources()}"
+            if self.last_live:
+                r = self.last_live
+                if self.kind == "audit":
+                    count += f" | CPU={r['cpu_percent']}% | RSS={r['rss_bytes']} B | cgroup={r['memory_bytes']} B"
+                if r.get("map_count") is not None:
+                    count += f" | maps={r['map_count']}/{r.get('max_map_count') or '?'}"
             self.log(f"\n[Audit] Heartbeat | {self.phases[self.phase]}{count} | elapsed {elapsed}s"
                      f" | last checkpoint {idle}s ago\n")
         self.publish(dict(phase=self.phase, current=self.current, total=self.total,

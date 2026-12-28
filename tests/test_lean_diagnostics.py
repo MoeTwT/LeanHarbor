@@ -59,6 +59,16 @@ class TestDiagnostics(unittest.TestCase):
         self.assertEqual(len(out[-1]["message"]), MAX_MESSAGE)
         self.assertEqual(diagnostics("Foo.lean:" + "7"*5000 + ":0: oversized"), [])
 
+    def test_runtime_exception_after_warning_flood(self):
+        message = "uncaught exception: failed to allocate 39032952 bytes after mapping it failed"
+        for prefix in ("", "error: "):
+            items = diagnostics("warning: OAI/A.lean:1:1: lint\n" * 1229 + prefix + message +
+                                "\nAudit: 0 theorems, 0 unfinished, leanchecker=not_run\n")
+            self.assertEqual(len(items), MAX_ITEMS)
+            error = items[-1]
+            self.assertEqual((error["level"], error["message"], error["context"]), ("error", message, ""))
+            self.assertEqual((error["file"], error["line"], error["column"]), ("", 0, 0))
+
     def test_source_url(self):
         sha = "d" * 40
         self.assertEqual(github_source_url("Org/Test", sha, "./A B/例#?.lean", 7),

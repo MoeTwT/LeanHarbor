@@ -1,5 +1,15 @@
 # LeanHarbor milestones
 
+## LeanHarbor 1.0.3
+
+- Show process mappings, peak mappings and the host vm.max_map_count during declaration inspection and kernel replay. Keep mapping failures, allocation failures, signals and cgroup OOM evidence distinct.
+- Mark incomplete declaration counts as unknown. Preserve runtime exceptions in warning-heavy logs and resolve unambiguous Lake path-package diagnostics in the checkout, including paper runs.
+- Defer content hashing on an empty checkpoint cache until a successful scan. Continue validating inputs before saving and before reuse.
+
+### Upgrade
+
+Upgrade web, sync and verify together between runs. Journal schema 7 is unchanged. Refresh the standalone CLI/MCP client from this release. Existing reports retain their original evidence. LeanHarbor does not change host kernel limits. If the sampled process approaches vm.max_map_count, review host limits and memory before retrying.
+
 ## LeanHarbor 1.0.2
 
 - Include compiled modules from repository-local Lake path packages in declaration audits, coverage and kernel replay. Reject duplicate compiled module names across packages.

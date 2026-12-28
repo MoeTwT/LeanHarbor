@@ -127,3 +127,47 @@ class TestCheckpoints(unittest.TestCase):
             cache.check = stop
             with self.assertRaises(error):
                 cache.save_scan(self.report, True)
+
+    def test_empty_cache_defers_hash_until_success_and_hit_rehashes(self):
+        cache = self.cache()
+        with patch.object(cache, "_fingerprint", wraps=cache._fingerprint) as fingerprint:
+            self.assertIsNone(cache.load(self.modules))
+            self.assertEqual(cache.reason, "empty")
+            self.assertFalse(cache.save_scan(self.report | {"errors": ["failed"]}, True))
+            fingerprint.assert_not_called()
+            self.assertTrue(cache.save_scan(self.report, True))
+            fingerprint.assert_called_once_with()
+        retry = self.cache()
+        with patch.object(retry, "_fingerprint", wraps=retry._fingerprint) as fingerprint:
+            self.assertIsNotNone(retry.load(self.modules))
+            fingerprint.assert_called_once_with()
+
+    def test_cold_scan_rejects_replaced_input_and_search_path(self):
+        cache = self.cache()
+        cache.load(self.modules)
+        path = self.inputs[0]
+        before = path.stat()
+        replacement = path.with_suffix(".new")
+        replacement.write_text("def")
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        replacement.replace(path)
+        self.assertFalse(cache.save_scan(self.report, True))
+        self.assertFalse(cache.path.exists())
+        cache.load(self.modules)
+        self.search = os.pathsep.join(reversed(self.search.split(os.pathsep)))
+        self.assertFalse(cache.save_scan(self.report, True))
+        self.assertFalse(cache.path.exists())
+
+    def test_cold_scan_does_not_publish_if_changed_during_hash(self):
+        cache = self.cache()
+        cache.load(self.modules)
+        fingerprint = cache._fingerprint
+
+        def change():
+            key = fingerprint()
+            (self.dependency / "Another.olean").touch()
+            return key
+
+        with patch.object(cache, "_fingerprint", side_effect=change):
+            self.assertFalse(cache.save_scan(self.report, True))
+        self.assertFalse(cache.path.exists())

@@ -205,7 +205,7 @@ function replayTimeout(r) {
   if(r.deadline==='total') return tr('复检时已用完总时限。请在「资源与超时」中增加总超时。','Run deadline reached during replay. Increase Run timeout under Resources and timeouts.');
   return tr('内核复检超时。','Kernel replay timed out.');
 }
-function replayPanel(r,live=false) {
+function replayPanel(r,live=false,inspector=false) {
   if(!r) return '';
   const counts=replayCounts(r);
   const bytes=n=>Number.isFinite(n)?byteSize(n):'—';
@@ -221,11 +221,16 @@ function replayPanel(r,live=false) {
     [tr('容器内存','Container memory'),bytes(r.memory_bytes),memoryLimit]
   ];
   const details=[tr('采样时间 ','Sampled ')+(Number.isFinite(r.sampled_at)?fmt(r.sampled_at):'—')];
+  if([r.map_count,r.peak_map_count,r.max_map_count].some(Number.isFinite)) {
+    const maps=n=>Number.isFinite(n)?n:'—';
+    details.push(tr('进程映射数 ','Process mappings ')+maps(r.map_count)+' · '+peak+maps(r.peak_map_count)+
+      ' · vm.max_map_count '+maps(r.max_map_count));
+  }
   if(live && Number.isFinite(r.memory_sampled_at) && r.memory_sampled_at!==r.sampled_at)
     details.push(tr('内存采样 ','Memory sampled ')+fmt(r.memory_sampled_at));
-  if(!live && Number.isFinite(r.elapsed)) details.push(tr('复检耗时 ','Replay time ')+elapsed(r.elapsed));
+  if(!live && Number.isFinite(r.elapsed)) details.push((inspector?tr('声明检查耗时 ','Declaration audit time '):tr('复检耗时 ','Replay time '))+elapsed(r.elapsed));
   if(Number.isFinite(r.announcements)) details.push(tr('模块输出 ','Module announcements ')+r.announcements);
-  if(Number.isFinite(r.idle)) details.push(tr('未输出新模块 ','No module output for ')+elapsed(r.idle));
+  if(!inspector && Number.isFinite(r.idle)) details.push(tr('未输出新模块 ','No module output for ')+elapsed(r.idle));
   if(Number.isFinite(r.exit_code)) details.push(tr('退出码 ','Exit code ')+r.exit_code);
   return '<div class="replayPanel">'+
     (!live && counts?'<strong>'+esc(counts.text)+'</strong>':'')+
@@ -233,10 +238,10 @@ function replayPanel(r,live=false) {
     '<dl>'+stats.map(([label,value,note])=>
     '<div><dt>'+label+'</dt><dd>'+esc(value)+' <small>'+esc(note)+'</small></dd></div>').join('')+'</dl>'+
     '<p>'+esc(details.join(' · '))+'</p>'+
-    '<p>'+tr('最后输出的模块 ','Last module reported ')+'<code>'+esc(r.last_module||'—')+'</code>'+
-    (r.last_module?tr(' · 仅供定位，无法据此判定故障模块。',' · This alone cannot identify a failing module.'):'')+'</p>'+
-    (r.warned?'<p role="status">'+tr('长时间没有新模块输出。请结合进程采样和日志判断复检状态。','No new module output for an extended period. Check process samples and logs for activity.')+'</p>':'')+
-    (r.timeout?'<p class="danger">'+esc(replayTimeout(r))+'</p>':'')+'</div>';
+    (inspector?'':'<p>'+tr('最后输出的模块 ','Last module reported ')+'<code>'+esc(r.last_module||'—')+'</code>'+
+    (r.last_module?tr(' · 仅供定位，无法据此判定故障模块。',' · This alone cannot identify a failing module.'):'')+'</p>')+
+    (!inspector && r.warned?'<p role="status">'+tr('长时间没有新模块输出。请结合进程采样和日志判断复检状态。','No new module output for an extended period. Check process samples and logs for activity.')+'</p>':'')+
+    (!inspector && r.timeout?'<p class="danger">'+esc(replayTimeout(r))+'</p>':'')+'</div>';
 }
 function renderAuditProgress(panel,run,now) {
   const a=run.audit_progress;
@@ -277,7 +282,7 @@ function renderAuditProgress(panel,run,now) {
     '<progress aria-label="'+esc(title)+'"'+value+'></progress>'+
     (details.length?'<p>'+esc(details.join(' · '))+'</p>':'')+
     '<p class="auditTimes">'+esc(times.join(' · '))+'</p>'+
-    (a.phase==='replay'?replayPanel(a.replay,true)+runLimits(run.limits):'')+
+    (a.phase==='replay'?replayPanel(a.replay,true)+runLimits(run.limits):replayPanel(a.resources,true,true))+
     (stale?'<p role="status">'+tr('心跳已超时，请检查验证容器。','Heartbeat overdue. Check the verifier container.')+'</p>':'');
 }
 let requestingUpdate=false;
@@ -1468,6 +1473,9 @@ function historicalLog() {
 const failureTitles={
   policy:tr('证明保护检查未通过','Proof safeguards failed'),
   timeout:tr('验证超时','Verification timed out'),
+  memory_mapping:tr('内存映射失败','Memory mapping failed'),
+  mapping_limit:tr('进程映射数已达到上限','Process mapping limit reached'),
+  memory_allocation:tr('内存分配失败','Memory allocation failed'),
   oom:tr('容器内存不足','Out of memory in the container'),
   segfault:tr('进程崩溃 · 疑似段错误','Process crash · possible segmentation fault'),
   killed:tr('进程被终止','Process killed'),
@@ -1495,6 +1503,9 @@ function failureMarkup(run,sha) {
   if(f.oom_kill_delta>0) evidence.push('cgroup oom_kill +'+f.oom_kill_delta);
   const message={
     policy:tr('打开「证明审计」查看未通过的规则。','Open Proof audit to see the failed rules.'),
+    memory_mapping:tr('请核对进程映射数、宿主机 vm.max_map_count 和内存使用情况。仅凭映射失败无法确定原因。','Check process mappings, host vm.max_map_count and memory usage. Mapping failure alone does not establish the cause.'),
+    mapping_limit:tr('采样时进程映射数已达到宿主机 vm.max_map_count。请结合系统日志确认失败原因。','The sampled mapping count reached the host vm.max_map_count. Check system logs to confirm the cause.'),
+    memory_allocation:tr('请核对容器和宿主机的内存限制及系统日志。分配失败并不代表进程被 OOM 终止。','Check container and host memory limits and system logs. Allocation failure alone does not establish an OOM kill.'),
     oom:tr('命令执行期间，容器发生了 OOM 终止事件。计数器不能确定被终止的进程。','The container recorded an OOM kill during this command. The counter does not identify the victim.'),
     killed:tr('无法仅凭退出状态确定终止原因，请核对宿主机日志。','The exit status alone cannot explain the kill. Check the host logs.'),
     segfault:tr('退出状态与段错误相符，具体原因需结合崩溃日志判断。','The status suggests a segmentation fault. Check the crash log to determine the cause.'),
@@ -1506,6 +1517,7 @@ function failureMarkup(run,sha) {
 }
 const truncatedLabel=tr('这条诊断已截断。','This diagnostic was truncated.');
 function issueLocation(d) {
+  if(!d.file) return tr('运行时异常','Runtime exception');
   return d.file+':'+d.line+':'+d.column;
 }
 function issueText(d,run) {
@@ -1521,7 +1533,7 @@ function diagnosticMarkup(items,run) {
   const labels={error:tr('错误','Error'),warning:tr('警告','Warning'),info:tr('信息','Info')};
   const files=[...groups].sort((a,b)=>Number(b[1].some(x=>x.d.level==='error'))-Number(a[1].some(x=>x.d.level==='error')));
   return files.map(([file,issues])=>{
-    const heading='<h3>'+esc(file)+' <small>'+issues.length+'</small></h3>';
+    const heading='<h3>'+esc(file||tr('运行时异常','Runtime exception'))+' <small>'+issues.length+'</small></h3>';
     const cards=issues.map(({d,index})=>{
       const path=issueLocation(d), location='<code>'+esc(path)+'</code>';
       const link=run && d.source_url?.startsWith('https://github.com/'+run.repo+'/blob/'+run.sha+'/');
@@ -1684,6 +1696,11 @@ $('auditSection').addEventListener('click',async event=>{
     }
   }
 });
+function incompleteAudit(audit) {
+  // Older reports also preallocated empty lists before starting the inspector.
+  return audit?.declarations_complete===false || (audit?.declarations_complete!==true &&
+    audit?.ok!==true && !audit?.theorem_count && !audit?.theorems?.length);
+}
 function renderAudit(audit) {
   const panel=$('auditSection');
   if(detailRun?.options?.mode==='quick') {
@@ -1697,23 +1714,28 @@ function renderAudit(audit) {
   }
   const kernel={cancelled:names.CANCELLED,passed:tr('已通过','Passed'),failed:tr('失败','Failed'),disabled:tr('已关闭','Disabled'),unavailable:tr('工具不可用','Unavailable')};
   const mode=checkerModes[audit.leanchecker_mode];
+  const incomplete=incompleteAudit(audit);
+  const stat=n=>incomplete || !Number.isFinite(n)?tr('未知','Unknown'):n;
   const stats=[
-    [tr('定理','Theorems'),audit.theorem_count],[tr('未完成定理','Unfinished theorems'),audit.unfinished_count],
-    [tr('依赖公理','Axioms used'),audit.axioms.length],
+    [tr('定理','Theorems'),stat(audit.theorem_count)],[tr('未完成定理','Unfinished theorems'),stat(audit.unfinished_count)],
+    [tr('依赖公理','Axioms used'),stat(audit.axioms?.length)],
     [tr('内核复检','Kernel replay')+(mode?' · '+mode:''),kernel[audit.leanchecker]||tr('未执行','Not run')]
   ];
   panel.innerHTML='<div class="auditStats">'+stats.map(([label,n])=>'<div>'+esc(label)+'<b>'+esc(n)+'</b></div>').join('')+'</div>'+
     (audit.toolchain==='v4.36.0' && [139,-11].includes(audit.leanchecker_exit_code??audit.replay?.exit_code)?replayAdvisory():'')+
-    proofPanel(audit,detailRun)+replayPanel(audit.replay)+runLimits(audit.limits||detailRun?.limits)+
+    (incomplete?'<p class="message">'+tr('声明检查未完成，无法确认定理、公理及模块覆盖情况。','Declaration audit incomplete. Theorems, axioms and module coverage are unconfirmed.')+'</p>':proofPanel(audit,detailRun))+
+    (audit.resources?'<h3>'+tr('声明检查','Declaration audit')+'</h3>'+replayPanel(audit.resources,false,true):'')+
+    (audit.resources && audit.replay?'<h3>'+tr('内核复检','Kernel replay')+'</h3>':'')+replayPanel(audit.replay)+runLimits(audit.limits||detailRun?.limits)+
     (audit.stopped_early?'<p class="message">'+(audit.policy?.violations?.length?
       tr('证明保护检查未通过，已提前停止。','Stopped early because proof safeguards failed.'):
       tr('发现未完成的证明或定义，已提前停止。','Stopped early after finding unfinished proofs or definitions.'))+'</p>':'')+
     checksReport(audit.checks)+
     (audit.errors||[]).map(err=>'<p class="danger message">'+esc(localizeError(err))+'</p>').join('')+
     ((audit.unfinished_definitions||[]).length?'<p class="danger message">'+tr('未完成定义','Unfinished definitions')+' · '+esc(audit.unfinished_definitions.join(' · '))+'</p>':'')+
+    (incomplete?(audit.modules?.length?'<details class="axioms"><summary>'+tr('计划检查的模块','Planned modules')+'</summary><p>'+esc((audit.modules||[]).join(' · '))+'</p></details>':''):
     '<details class="axioms"><summary>'+tr('查看公理及模块清单','Axioms and modules')+'</summary><b>'+tr('项目声明的公理','Axioms declared by the project')+'</b><p>'+esc((audit.declared_axioms||[]).join(' · ')||tr('无','None'))+
-    '</p><b>'+tr('定理依赖的公理','Axioms used by theorems')+'</b><p>'+esc(audit.axioms.join(' · ')||tr('无','None'))+'</p><b>'+tr('已审计模块','Audited modules')+'</b><p>'+esc(audit.modules.join(' · ')||tr('无','None'))+'</p></details>';
-  if(!(audit.theorem_count||audit.theorems?.length)) return;
+    '</p><b>'+tr('定理依赖的公理','Axioms used by theorems')+'</b><p>'+esc((audit.axioms||[]).join(' · ')||tr('无','None'))+'</p><b>'+tr('已审计模块','Audited modules')+'</b><p>'+esc((audit.modules||[]).join(' · ')||tr('无','None'))+'</p></details>');
+  if(incomplete || !(audit.theorem_count||audit.theorems?.length)) return;
   panel.insertAdjacentHTML('beforeend','<button class="outline" id="openTheorems">'+icon('branch')+
     tr('浏览定理和依赖关系','Browse theorems and dependencies')+'</button>');
   $('openTheorems').onclick=()=>{ showSection('theorem'); $('theoremTab').focus(); };
@@ -1773,7 +1795,7 @@ function showTheorems(run) {
   const panel=$('theoremSection');
   if(theoremView?.id===run.id) return;
   closeTheorems();
-  if(!(run.audit?.theorem_count||run.audit?.theorems?.length)) {
+  if(incompleteAudit(run.audit) || !(run.audit?.theorem_count||run.audit?.theorems?.length)) {
     panel.textContent=run.state==='RUNNING'?tr('验证结束后可在此查看已审计定理。','Audited theorems will be available when the run finishes.'):
       tr('本次验证没有可浏览的定理记录。','No theorem records are available for this run.');
     return;

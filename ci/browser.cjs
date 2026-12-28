@@ -243,13 +243,28 @@ const assert = require('node:assert/strict');
     assert((await p.innerText('#metrics')).includes('9.3 GiB / 12.0 GiB'));
     const memory = await p.innerText('#auditProgress .replayPanel');
     assert(memory.includes('9.3 GiB') && memory.includes('12.0 GiB') && !memory.includes('9.9 GiB'));
+    const auditUI=await p.evaluate(()=>{
+      const sample={map_count:65512,peak_map_count:65525,max_map_count:65530};
+      const progress=document.createElement('div');
+      renderAuditProgress(progress,{state:'RUNNING',stage:'audit',audit_progress:{phase:'theorems',resources:sample}},0);
+      const panel=document.getElementById('auditSection'),saved=[...panel.childNodes];
+      renderAudit({declarations_complete:false,theorem_count:0,unfinished_count:0,modules:['Example'],axioms:[],resources:sample});
+      const report=panel.textContent;
+      panel.replaceChildren(...saved);
+      return {report,live:progress.textContent,replay:replayPanel(sample,true),location:issueLocation({file:'',line:0,column:0}),
+        legacy:incompleteAudit({theorem_count:3,ok:false})};
+    });
+    for(const text of [auditUI.live,auditUI.report,auditUI.replay])
+      assert(text.includes('65512') && text.includes('65525') && text.includes('65530'));
+    assert(auditUI.report.includes('未知') && auditUI.report.includes('计划检查的模块') && !auditUI.report.includes('已审计模块'));
+    assert(!auditUI.live.includes('最后输出的模块') && !auditUI.legacy && auditUI.location==='运行时异常');
     await p.click('#aboutNav');
     const specFile=p.waitForEvent('download');
     await p.click('#apiSpec');
     const spec=JSON.parse(require('node:fs').readFileSync(await (await specFile).path(),'utf8'));
-    assert.equal(spec.info.version,'1.0.2');
+    assert.equal(spec.info.version,'1.0.3');
     assert(spec.paths['/verify'].post);
-    assert.equal(await p.innerText('#appVersion'),'v1.0.2');
+    assert.equal(await p.innerText('#appVersion'),'v1.0.3');
     await snap('about100');
     await p.click('#dashboardNav');
     await p.click('#liveExecution > summary');

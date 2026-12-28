@@ -1,4 +1,4 @@
-"""Best-effort Linux resource samples for a single leanchecker invocation."""
+"""Best-effort Linux resource samples for a Lean inspector or leanchecker invocation."""
 
 import os
 import time
@@ -67,10 +67,10 @@ def container_memory(proc=Path("/proc"), root=Path("/sys/fs/cgroup")):
     return dict(memory_bytes=usage, memory_limit_bytes=limit, limit_status=status)
 
 
-def _checker(directory: Path, pgid: int) -> tuple[tuple[str, int], int, int, int] | None:
+def _checker(directory: Path, pgid: int, name: bytes) -> tuple[tuple[str, int], int, int, int] | None:
     # After the final ')' the first field is state (proc_pid_stat field 3).
     head, _, fields = (directory / "stat").read_bytes().rpartition(b") ")
-    if head.partition(b" (")[2] != b"leanchecker":
+    if head.partition(b" (")[2] != name:
         return None
     fields = fields.split()
     if fields[0] in (b"Z", b"X", b"x") or int(fields[2]) != pgid:
@@ -98,9 +98,11 @@ class ReplayStats:
     and sampled_at, but peaks survive for this invocation.
     """
 
-    def __init__(self, pid: int, *, proc: Path = Path("/proc"),
+    def __init__(self, pid: int, *, inspector: bool = False, proc: Path = Path("/proc"),
                  cgroup: Path = Path("/sys/fs/cgroup"), clock: Callable[[], float] = time.monotonic):
         self.pgid = pid
+        self.name = b"lean" if inspector else b"leanchecker"
+        self.peak_maps: int | None = None
         self.proc = proc
         self.clock = clock
         self.previous: dict[tuple[str, int], int] = {}
@@ -115,16 +117,26 @@ class ReplayStats:
     def sample(self) -> dict[str, float | int | None]:
         ticks: dict[tuple[str, int], int] = {}
         rss = high = 0
+        maps = []
         try:
             for directory in self.proc.iterdir():
                 if not directory.name.isdigit():
                     continue
                 try:
-                    row = _checker(directory, self.pgid)
+                    row = _checker(directory, self.pgid, self.name)
                 except (OSError, ValueError, IndexError, AttributeError):
                     continue  # Process exited, procfs restricted or data incomplete.
                 if row:
                     key, used, resident, hwm = row
+                    # vm.max_map_count applies to one process, never the sum
+                    # across the group. Stream procfs and retain no addresses.
+                    try:
+                        with (directory / "maps").open("rb") as stream:
+                            count = sum(chunk.count(b"\n") for chunk in iter(lambda: stream.read(65536), b""))
+                        if count:
+                            maps.append(count)
+                    except OSError:
+                        pass
                     ticks[key] = used
                     rss += resident
                     high = max(high, hwm)
@@ -145,12 +157,17 @@ class ReplayStats:
                         self.peak_cpu = max(self.peak_cpu or 0, cpu)
                 except (OSError, ValueError, AttributeError):
                     pass
+        count = max(maps) if maps and ticks else None
+        if count is not None:
+            self.peak_maps = max(self.peak_maps or 0, count)
         self.previous, self.last = ticks, now
         usage = _number(self.usage) if self.usage else None
         limit = _number(self.limit) if self.limit else None
         if limit is not None and limit >= 1 << 60:
             limit = None  # v1 uses a page-aligned LONG_MAX for unlimited memory.
         return {
+            "map_count": count, "peak_map_count": self.peak_maps,
+            "max_map_count": _number(self.proc / "sys/vm/max_map_count"),
             "cpu_percent": cpu, "rss_bytes": rss if ticks else None,
             "peak_rss_bytes": self.peak_rss, "peak_cpu_percent": self.peak_cpu,
             "memory_bytes": usage, "memory_limit_bytes": limit,

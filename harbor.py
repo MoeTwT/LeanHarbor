@@ -139,7 +139,7 @@ def run(*command, cwd=None, capture=False, timeout=180, output=None, transfer=No
             if slave is not None:
                 os.close(slave)
         try:
-            if transfer and transfer.kind == "replay":
+            if transfer and transfer.kind in ("audit", "replay"):
                 transfer.attach(proc.pid)
             if output:
                 chunks = []
@@ -522,7 +522,7 @@ class Harbor:
         else:
             self.capture_versions(sha)
 
-        replay = None
+        replay = audit_resources = None
 
         def check(*cmd, stage=None, replay_modules=()):
             nonlocal replay, deadline, last_poll
@@ -596,6 +596,7 @@ class Harbor:
             live = adjust if self.timing and not self.upgrade_target else None
 
             def invoke(budget, threads):
+                nonlocal audit_resources
                 # Capture evidence here, before run_audit turns exceptions into text.
                 before = failure.oom_counter()
                 replay_output = ""
@@ -604,24 +605,35 @@ class Harbor:
                 def observe(text):
                     nonlocal rejected, replay_output
                     self.append(text)
-                    if not rejected:
-                        data = replay_output + text
+                    data = replay_output + text
+                    replay_output = data[-16384:]
+                    if step == "replay" and not rejected:
                         rejected = bool(failure.REJECTION.search(data))
-                        replay_output = data[-4096:]
 
                 try:
                     return run(*cmd, cwd=self.work, timeout=budget,
-                               output=observe if step == "replay" else self.append,
+                               output=observe if step in ("audit", "build", "strict", "replay") else self.append,
                                transfer=meter, threads=threads, live_deadline=live)
                 except (sp.SubprocessError, OSError) as exc:
                     delta = failure.oom_delta(before, failure.oom_counter())
                     has_error = False
                     if step == "build":
-                        has_error = bool(self.first_error) or any(
-                            d["level"] == "error" for d in parse_lean_log(self.logfile.read_text(errors="replace")))
+                        has_error = bool(self.first_error and self.first_error.get("file")) or any(
+                            d["file"] and d["level"] == "error" for d in parse_lean_log(self.logfile.read_text(errors="replace")))
                     self.failure = failure.classify(step, exc, delta=delta, deadline=bound,
-                                                    lean_error=has_error, rejected=rejected)
+                                                    lean_error=has_error, rejected=rejected,
+                                                    output=replay_output, resources=getattr(meter, "last_live", None))
+                    if "requested_bytes" in self.failure and step != "replay":
+                        hint = {
+                            "memory_mapping": "File mapping failed. Check vm.max_map_count and available memory.",
+                            "mapping_limit": "File mapping failed. Sampled mappings reached vm.max_map_count.",
+                            "memory_allocation": "Memory allocation failed. Check host and container limits.",
+                        }[self.failure["kind"]]
+                        raise RuntimeError(f"{hint} Requested {self.failure['requested_bytes']} bytes.") from exc
                     raise
+                finally:
+                    if step == "audit":
+                        audit_resources = meter.last_live
 
             if step != "replay":
                 return invoke(remaining, self.limits["lean_num_threads"])
@@ -689,7 +701,7 @@ class Harbor:
         if self.execution and self.execution["checkpoint_mode"] == "reuse":
             from checkpoints import Checkpoints
 
-            self.append("[Checkpoint] Hashing toolchain, project and dependency inputs\n")
+            self.append("[Checkpoint] Inspecting toolchain, project and dependency inputs\n")
             next_notice = time.monotonic() + 20
 
             def guard():
@@ -726,10 +738,14 @@ class Harbor:
                 self.audit = exc.report
                 self.audit.update(options=options, limits=self.limits, leanchecker_mode=checker)
                 self.replay_status = self.audit["leanchecker"]
+                if audit_resources:
+                    self.audit["resources"] = audit_resources
                 if replay is not None:
                     self.audit["replay"] = replay
             raise
         report = self.audit
+        if audit_resources:
+            report["resources"] = audit_resources
         report["options"] = options
         report["limits"] = self.limits
         report["toolchain"] = self.dependencies_info.get("lean")
@@ -744,14 +760,18 @@ class Harbor:
         report["leanchecker_mode"] = checker
         if self.checks:
             report["checks"] = [dict(command=shlex.join(argv), state="SKIP") for argv in self.checks]
-        self.append(f"Audit: {report['theorem_count']} theorems, {report['unfinished_count']} "
-                    f"unfinished, leanchecker={report['leanchecker']}\n")
+        counts = (f"{report['theorem_count']} theorems, {report['unfinished_count']} unfinished"
+                  if report.get("declarations_complete") else "declaration counts incomplete")
+        self.append(f"Audit: {counts}, leanchecker={report['leanchecker']}\n")
         violations = report.get("policy", {}).get("violations", [])
         if violations:
             self.stage("audit")
             self.failure = dict(kind="policy", stage="audit", count=len(violations))
             raise RuntimeError("Proof policy: " + "; ".join(violations[:8]))
         if report["errors"]:
+            if self.failure and self.failure.get("stage") == "replay" and "requested_bytes" in self.failure:
+                report["errors"].insert(0, f"Replay allocation failed ({self.failure['requested_bytes']} bytes). "
+                                        "Check system memory and vm.max_map_count.")
             if self.replay_status == "unavailable" and checker == "yes":
                 self.stage("replay")
             raise RuntimeError("; ".join(report["errors"]))
@@ -806,6 +826,11 @@ class Harbor:
         return decision
 
     def verify_once(self):
+        # Paper checkouts must survive source resolution in journal.finish.
+        with ExitStack() as stack:
+            return self._verify_once(stack)
+
+    def _verify_once(self, stack):
         source = self.snapshot()
         if source["state"] != "SYNC":
             return False
@@ -841,14 +866,13 @@ class Harbor:
                         f" | strict {options['strict']} | replay {options['leanchecker']}"
                         f" | fast fail {options['fail_fast']}\n")
             self.check_cancelled()
-            with ExitStack() as stack:
-                if options["mode"] == "paper":
-                    self.work = Path(stack.enter_context(tempfile.TemporaryDirectory(
-                        prefix="leanharbor-paper-", dir=original_work.parent)))
-                elif (targets := parse_targets(options["targets"])) != self.targets:
-                    self.work = self.work_path(original_work.parent, targets)
-                self.build(sha)
-                self.check_cancelled()
+            if options["mode"] == "paper":
+                self.work = Path(stack.enter_context(tempfile.TemporaryDirectory(
+                    prefix="leanharbor-paper-", dir=original_work.parent)))
+            elif (targets := parse_targets(options["targets"])) != self.targets:
+                self.work = self.work_path(original_work.parent, targets)
+            self.build(sha)
+            self.check_cancelled()
         except audit.Cancelled as exc:
             state, summary = "CANCELLED", str(exc)
             step = read(self.result).get("stage", "checkout")

@@ -44,7 +44,14 @@ REJECTION = re.compile(
     r"invalid projection|type of theorem '[^\r\n]+' is not a proposition)")
 
 
-def classify(stage, exc, *, delta=None, deadline=None, lean_error=False, rejected=False, audit=None):
+ALLOCATION = re.compile(
+    r"(?m)^uncaught exception: failed to allocate ([0-9]{1,20}) bytes\b"
+    r"( for file '[^\r\n]+' after mapping it failed:)?"
+)
+
+
+def classify(stage, exc, *, delta=None, deadline=None, lean_error=False, rejected=False, audit=None,
+             output="", resources=None):
     """Preserve raw return codes. Shell-style 128+signal values are indicative."""
     code = exc.returncode if isinstance(exc, subprocess.CalledProcessError) else None
     signame = None
@@ -57,6 +64,8 @@ def classify(stage, exc, *, delta=None, deadline=None, lean_error=False, rejecte
         elif code in (132, 134, 135, 136, 137, 139, 143):
             signame = signal.Signals(code - 128).name
 
+    evidence = {}
+    allocation = ALLOCATION.search(output) if code and stage in ("build", "audit", "replay", "strict") else None
     if isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)):
         kind = "timeout"
     elif signame == "SIGSEGV":
@@ -69,6 +78,17 @@ def classify(stage, exc, *, delta=None, deadline=None, lean_error=False, rejecte
         kind = "killed"
     elif stage.startswith("checks:"):
         kind = "custom"
+    elif allocation:
+        evidence["requested_bytes"] = int(allocation[1])
+        for key in ("peak_map_count", "max_map_count"):
+            value = (resources or {}).get(key)
+            if type(value) is int and value > 0:
+                evidence[key] = value
+        kind = "memory_allocation"
+        if allocation[2]:
+            kind = "memory_mapping"
+            if evidence.get("max_map_count") and evidence.get("peak_map_count", 0) >= evidence["max_map_count"]:
+                kind = "mapping_limit"
     elif stage == "replay":
         if (audit or {}).get("leanchecker") == "unavailable":
             kind = "setup"
@@ -87,7 +107,7 @@ def classify(stage, exc, *, delta=None, deadline=None, lean_error=False, rejecte
         kind = "other"
     return dict(kind=kind, stage=stage, exit_code=code, signal=signame,
                 signal_inferred=bool(signame and code > 0), oom_kill_delta=delta,
-                deadline=deadline if kind == "timeout" else None)
+                deadline=deadline if kind == "timeout" else None, **evidence)
 
 
 def legacy_replay(report):

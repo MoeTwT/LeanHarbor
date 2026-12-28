@@ -34,6 +34,19 @@ class TestReplayStats(unittest.TestCase):
         (path / "status").write_text(f"VmHWM:\t{peak} kB\nVmRSS:\t{rss} kB\n")
         return path
 
+    def test_inspector_maps_are_per_process(self):
+        (self.proc / "sys/vm").mkdir(parents=True)
+        (self.proc / "sys/vm/max_map_count").write_text("65530\n")
+        for pid, n in [(43, 20), (44, 30), (45, 50)]:
+            (self.process(pid, name="lean", group=42 if pid != 45 else 90) / "maps").write_bytes(b"VMA\n" * n)
+        (self.process(46) / "maps").write_bytes(b"VMA\n" * 60)
+        monitor = ReplayStats(42, proc=self.proc, cgroup=self.group, inspector=True)
+        row = monitor.sample()
+        self.assertEqual((row["map_count"], row["max_map_count"]), (30, 65530))
+        (self.proc / "44/maps").unlink()
+        row = monitor.sample()
+        self.assertEqual((row["map_count"], row["peak_map_count"]), (20, 30))
+
     def test_group_cpu_peak_and_exit(self):
         self.process(42, name="lake")
         self.process(43, group=90)

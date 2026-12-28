@@ -1,4 +1,4 @@
-"""Extract bounded, source-located Lean messages from untrusted terminal output."""
+"""Extract bounded, Lean diagnostics from untrusted terminal output."""
 from collections import defaultdict
 import re
 from urllib.parse import quote
@@ -39,6 +39,11 @@ def github_source_url(repo, sha, file, line):
 def _header(line):
     # Lake prefixes severity, while plain lean prints it after the location.
     prefix = _LEVEL.match(line)
+    # Runtime failures can have no Lean source location at all.
+    message = line[prefix.end():] if prefix and prefix[1].lower() == "error" else line
+    if message.lower().startswith("uncaught exception:"):
+        return dict(file="", line=0, column=0, level="error",
+                    message=message[:MAX_MESSAGE], truncated=len(message) > MAX_MESSAGE)
     location = _LOCATION.match(line, prefix.end() if prefix else 0)
     if not location:
         return None

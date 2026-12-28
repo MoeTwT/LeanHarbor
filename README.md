@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 1.0.2](CHANGELOG.md) · [Quick start](#quick-start) · [Deployment, upgrades and recovery](docs/OPERATIONS.md#english) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json)
+[Version 1.0.3](CHANGELOG.md) · [Quick start](#quick-start) · [Deployment, upgrades and recovery](docs/OPERATIONS.md#english) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -29,6 +29,8 @@ Each branch retains one local record under `/data/.leanharbor-checkpoints` in th
 After checkout, use **Adjust time limits** for the active verification. Quick additions extend both configured limits. Leave the replay limit blank to use only the run limit. Each timer keeps its original start. Wait for verifier confirmation. Branch defaults are unchanged. Runs started on older workers cannot be extended.
 
 Use the appearance menu next to the language button to follow your system or choose Light or Dark. The preference is saved in this browser.
+
+If module loading fails, compare the sampled peak mapping count with the host’s `vm.max_map_count` and inspect container memory and host logs. A failed mapping alone cannot establish an OOM kill. LeanHarbor leaves host limits unchanged.
 
 ## Diagnose a failed check
 
@@ -132,7 +134,7 @@ Scripts must exist at the checked-out revision. Use relative .sh or .py paths, s
 For the published amd64 image, use the [prebuilt deployment steps](docs/OPERATIONS.md#choose-a-deployment). To build from source, use Docker Compose v2 and the commands below. Each proof repository needs a root `lean-toolchain` and `lakefile.toml` or `lakefile.lean`. Pin the toolchain and commit `lake-manifest.json` for reproducible dependencies.
 
 ```sh
-git clone --branch v1.0.2 https://github.com/MoeTwT/LeanHarbor.git
+git clone --branch v1.0.3 https://github.com/MoeTwT/LeanHarbor.git
 cd LeanHarbor
 cp .env.example .env
 chmod 600 .env
@@ -191,7 +193,7 @@ Set a separate random `API_TOKEN` of at least 32 characters, expose the service 
 
 ## Upgrade from an older deployment
 
-Follow the [backup, upgrade and rollback procedure](docs/OPERATIONS.md#upgrade-and-restore). Version 1.0.2 keeps journal schema 7 from 0.9.0. Upgrade all three services together with the same project name, data volumes and credentials. Existing registries take precedence over the initial repository environment. Check status from the source Compose directory after upgrading.
+Follow the [backup, upgrade and rollback procedure](docs/OPERATIONS.md#upgrade-and-restore). Version 1.0.3 keeps journal schema 7 from 0.9.0. Upgrade all three services together with the same project name, data volumes and credentials. Existing registries take precedence over the initial repository environment. Check status from the source Compose directory after upgrading.
 
 ```sh
 docker compose exec -T verify python3 /opt/harbor.py status

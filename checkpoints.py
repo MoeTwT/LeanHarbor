@@ -41,7 +41,7 @@ def _raise(error):
 
 
 class Checkpoints:
-    """One atomic record per branch. Re-hash inputs on every new attempt."""
+    """One atomic record per branch. Every cache hit requires a content hash."""
 
     def __init__(self, work, *, project, sha, run_id, context, check=None):
         if not re.fullmatch(r"[A-Za-z0-9_-]+", project):
@@ -53,6 +53,11 @@ class Checkpoints:
         self.check = check
         self.reason = "not_checked"
         self.key = self.record = None
+        self.modules = []
+        self._snapshot = {}
+        self._prefix = self.work
+        self._search = []
+        self._deferred = False
         self._next_check = 0
 
     def _poll(self):
@@ -73,7 +78,7 @@ class Checkpoints:
                 if name.endswith(_ARTIFACTS) or name in _CONFIG or ".so." in name:
                     yield Path(base) / name
 
-    def _fingerprint(self, modules):
+    def _environment(self):
         prefix = Path(self._probe("lean", "--print-prefix"))
         if not prefix.is_absolute():
             raise ValueError("Unknown toolchain")
@@ -84,24 +89,33 @@ class Checkpoints:
             if not path.is_absolute() or not (path.resolve().is_relative_to(self.work)
                                               or path.resolve() == lib.resolve()):
                 raise ValueError("External search path")
-        digest = hashlib.sha256(_json([self.context, modules, search, str(prefix)]))
-        # Include dependency sources and artifacts even if the manifest pins did not move.
-        # Compare file identity again before writing, never use metadata for a cache hit.
+        return prefix, search
+
+    def _capture(self):
+        self._prefix, self._search = self._environment()
         self._snapshot = {}
-        for path in self._inputs(prefix):
+        for path in self._inputs(self._prefix):
             self._poll()
             before = path.lstat()
             if not stat.S_ISREG(before.st_mode):
                 raise ValueError("Unsupported checkpoint input")
             self._snapshot[path] = _identity(before)
-            digest.update(_json([str(path), before.st_size, before.st_mode]))
-            with path.open("rb") as source:
+
+    def _fingerprint(self):
+        digest = hashlib.sha256(_json([self.context, self.modules, self._search, str(self._prefix)]))
+        # Bind every byte to the pre-scan input set. Never use metadata for a hit.
+        for path, identity in self._snapshot.items():
+            self._poll()
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+                before = os.fstat(source.fileno())
+                if _identity(before) != identity:
+                    raise ValueError("Input changed before hashing")
+                digest.update(_json([str(path), before.st_size, before.st_mode]))
                 while chunk := source.read(1024 * 1024):
                     digest.update(chunk)
                     self._poll()
-                if _identity(os.fstat(source.fileno())) != self._snapshot[path]:
+                if _identity(os.fstat(source.fileno())) != identity:
                     raise ValueError("Input changed while hashing")
-        self._prefix = prefix
         return digest.hexdigest()
 
     def _inputs(self, prefix):
@@ -115,14 +129,18 @@ class Checkpoints:
 
     def load(self, modules):
         self.record = self.key = None
+        self._deferred = False
         self.modules = list(modules)
         self._next_check = 0
         self._poll()
         try:
-            self.key = self._fingerprint(self.modules)
+            self._capture()
             if not self.path.exists():
+                # A failed cold scan needs no toolchain or dependency file reads.
+                self._deferred = True
                 self.reason = "empty"
                 return None
+            self.key = self._fingerprint()
             with self.path.open("rb") as stream:
                 signature = stream.readline(66)
                 raw = stream.read(_MAX_BYTES + 1)
@@ -160,6 +178,12 @@ class Checkpoints:
         self._next_check = 0
         self._poll()
         try:
+            if self._deferred:
+                self._deferred = False
+                if self._environment() != (self._prefix, self._search):
+                    self.reason = "inputs_changed"
+                    return False
+                self.key = data["key"] = self._fingerprint()
             if not self._unchanged():
                 self.reason = "inputs_changed"
                 return False
@@ -184,12 +208,13 @@ class Checkpoints:
             return True
         except TimeoutError:
             raise
-        except (OSError, ValueError, TypeError, RecursionError):
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, RecursionError):
             self.reason = "save_failed"
             return False
 
     def save_scan(self, report, checker_available):
-        if (not self.key or not _complete(report, self.modules) or not isinstance(checker_available, bool)
+        if (not (self.key or self._deferred) or not _complete(report, self.modules)
+                or not isinstance(checker_available, bool)
                 or report.get("leanchecker") not in ("disabled", "not_run")):
             return False
         scan = {k: v for k, v in report.items() if k not in ("policy", "leanchecker", "ok")}
