@@ -4,6 +4,10 @@ LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 
 
 执行 `python3 leanharbor_client.py resources --repo OWNER/REPO` 或调用 `leanharbor_resources` 可只读查询。当前采样达到映射上限的 85% 时 `map_warning` 为 true。历史峰值请查 `leanharbor_report`。提交号只能填在 sha，targets 用 Lake 目标名。
 
+推荐使用 Python 3.15 注册 MCP。替换脚本会保留原解释器路径，换用其他 Python 版本时请同步更新 MCP 启动命令。
+
+1.1.1 的 `leanharbor_report` 保留 `audit.warnings` 以及诊断的 `origin`。摘要优先保留错误、项目警告和来源不明的警告。用 `full=true` 查看服务端保留的完整报告。诊断列表最多 200 条，请结合日志与分类计数查看。
+
 ## 1. 在群晖上准备接入
 
 1. 在 NAS 端的 LeanHarbor 项目 `.env` 中配置 `API_TOKEN`，使用至少 32 个字符的随机值。可以用密码管理器生成 64 位随机十六进制字符串。不要复用面板密码、GitHub 令牌或测试值。重新创建 web 容器使其生效。
@@ -12,7 +16,7 @@ LeanHarbor 在 NAS 上运行。把 `leanharbor_client.py` 放在 **运行 Codex 
 
 ## 2. 在本地 Codex 电脑上一键注册
 
-**已注册的桌面用户升级 v1.1.0** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
+**已注册的桌面用户升级 v1.1.1** 时，在本机原路径替换 [leanharbor_client.py](../leanharbor_client.py)，完全退出并重开桌面应用，再开一个本地会话即可。连接和令牌不变时无需再跑 setup，也无需为替换本地脚本重启 NAS 验证容器。运行 ID 轮询支持 v0.5.0 和 v0.5.1 NAS。实时审计进度需要 v0.5.2 及以上的 NAS 服务端，版本与升级试跑数据需要 v0.5.4 及以上。
 
 **首次连接桌面端** 只需 Python 3.11 以上版本，无需安装 Codex CLI。将可信版本的脚本放在固定目录中，避免使用会被其他人改写的脚本路径。进入该目录后，按系统选择一条命令。
 

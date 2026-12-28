@@ -29,6 +29,7 @@ import credentials
 import failure
 import proof_guard
 import versions
+from warning_policy import WarningScan
 from replay_stats import container_memory
 from journal import Journal
 from lake_sources import path_packages
@@ -256,6 +257,9 @@ class Harbor:
         if strict not in ("yes", "no") or self.cache not in ("auto", "yes", "no"):
             raise ValueError("Expected STRICT=yes|no and MATHLIB_CACHE=auto|yes|no")
         self.strict = strict == "yes"
+        self.warning_policy = env.get("WARNING_POLICY", "project")
+        if self.warning_policy not in ("project", "all"):
+            raise ValueError("Expected warning_policy project or all")
         self.checks = checks.parse(env.get("CHECKS", ""))
         self.targets = parse_targets(env.get("TARGETS", ""))
         self.verify_mode = env.get("VERIFY_MODE", "inherit")
@@ -531,6 +535,8 @@ class Harbor:
             self.capture_versions(sha)
 
         replay = audit_resources = None
+        build_scan = WarningScan(self.work, self.warning_policy, strict)
+        strict_scan = WarningScan(self.work, self.warning_policy, strict)
 
         def check(*cmd, stage=None, replay_modules=()):
             nonlocal replay, deadline, last_poll
@@ -543,7 +549,7 @@ class Harbor:
                 step = "replay"
             else:
                 step = {"update": "update", "exe": "cache", "check-build": "targets", "env": "audit",
-                        "--wfail": "strict"}.get(cmd[1], "build")
+                        "--wfail": "strict", "--log-level=warning": "strict"}.get(cmd[1], "build")
             if self.timing and step == "replay":
                 self.timing["replay_started"] = time.time()
             self.stage(step)
@@ -613,6 +619,10 @@ class Harbor:
                 def observe(text):
                     nonlocal rejected, replay_output
                     self.append(text)
+                    if step == "build":
+                        build_scan.feed(text)
+                    elif step == "strict":
+                        strict_scan.feed(text)
                     data = replay_output + text
                     replay_output = data[-16384:]
                     if step == "replay" and not rejected:
@@ -777,6 +787,7 @@ class Harbor:
         report = self.audit
         if audit_resources:
             report["resources"] = audit_resources
+        report["warnings"] = build_scan.finish()
         report["options"] = options
         report["limits"] = self.limits
         report["toolchain"] = self.dependencies_info.get("lean")
@@ -812,7 +823,22 @@ class Harbor:
             self.stage("audit")
             raise RuntimeError("Unfinished proof or definition (sorryAx)")
         if strict:
-            check("lake", "--wfail", "build", *targets)
+            warnings = report["warnings"]
+            selective = self.warning_policy == "project" and warnings["dependency"] > 0
+            # Never ignore a failed Lake process. When dependency warnings were
+            # observed, recheck at normal error severity and enforce both streams.
+            flag = "--log-level=warning" if selective else "--wfail"
+            try:
+                check("lake", flag, "build", *targets)
+            finally:
+                again = strict_scan.finish()
+                for key in ("project", "dependency", "unknown", "blocking"):
+                    warnings[key] = max(warnings[key], again[key])
+                self.append(f"[Strict] Policy {self.warning_policy} | project {warnings['project']} "
+                            f"| dependency {warnings['dependency']} | unknown {warnings['unknown']} "
+                            f"| blocking {warnings['blocking']}\n")
+            if warnings["blocking"]:
+                raise RuntimeError(f"Strict warning policy: {warnings['blocking']} blocking warnings")
         for index, argv in enumerate(self.checks):
             item = report["checks"][index]
             try:
@@ -1027,7 +1053,7 @@ def projects(path=REGISTRY):
 def from_project(project):
     env = dict(os.environ)
     for key in ("repo", "branch", "targets", "checks", "strict", "mathlib_cache", "poll_seconds", "request", "version_policy",
-                "verify_mode", "queue_policy", "fail_fast"):
+                "verify_mode", "queue_policy", "fail_fast", "warning_policy"):
         if key in project:
             env[key.upper()] = str(project[key])
     for key, (low, high) in LIMIT_RANGES.items():

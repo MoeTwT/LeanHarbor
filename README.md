@@ -1,6 +1,6 @@
 # LeanHarbor
 
-[Version 1.1.0](CHANGELOG.md) · [Quick start](#quick-start) · [Deployment, upgrades and recovery](docs/OPERATIONS.md#english) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json)
+[Version 1.1.1](CHANGELOG.md) · [Quick start](#quick-start) · [Deployment, upgrades and recovery](docs/OPERATIONS.md#english) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json)
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
@@ -92,6 +92,12 @@ After Lake builds the project, the inspector logs module loading, declaration sc
 
 The verifier emits a heartbeat about every ten seconds during the inspector, kernel replay and strict warning checks, even if the subprocess is silent. A heartbeat confirms that the worker is waiting. Look for a changing count to confirm progress. A complete count still leaves the report, optional kernel replay, strict build and custom checks. A verbose replay announcement names a module the checker is waiting on. Several modules can run in parallel, so the last name alone cannot identify the cause of a crash.
 
+The published container uses Python 3.15. Existing standalone clients remain compatible with Python 3.11 and later.
+
+## Warning sources
+
+In strict mode, the default `project` policy blocks project warnings and unresolved warnings. Ordinary warnings in unambiguous Lake path or Git dependencies remain visible. Warnings mentioning sorry, sorryAx or admit still block. Select `all` to retain the previous Lake warning rule. Both settings preserve build errors, proof checks, requested replay and custom checks. Lean options that promote warnings to errors are respected. The report counts each category before log truncation, taking the higher count across the initial and strict builds.
+
 ## Adaptive resource use
 
 At admission, configured and scheduled thread counts become ceilings. The worker combines CPU affinity, quota, host available memory and cgroup headroom, discounting inactive file cache. It reserves 1 GiB and budgets 2 GiB per build thread and 4 GiB per replay thread, with a minimum of one and a single thread when memory is unknown. This heuristic cannot guarantee that an individual proof fits. The dashboard and history retain the decision.
@@ -140,7 +146,7 @@ Scripts must exist at the checked-out revision. Use relative .sh or .py paths, s
 For the published amd64 image, use the [prebuilt deployment steps](docs/OPERATIONS.md#choose-a-deployment). To build from source, use Docker Compose v2 and the commands below. Each proof repository needs a root `lean-toolchain` and `lakefile.toml` or `lakefile.lean`. Pin the toolchain and commit `lake-manifest.json` for reproducible dependencies.
 
 ```sh
-git clone --branch v1.1.0 https://github.com/MoeTwT/LeanHarbor.git
+git clone --branch v1.1.1 https://github.com/MoeTwT/LeanHarbor.git
 cd LeanHarbor
 cp .env.example .env
 chmod 600 .env
@@ -199,7 +205,7 @@ Set a separate random `API_TOKEN` of at least 32 characters, expose the service 
 
 ## Upgrade from an older deployment
 
-Follow the [backup, upgrade and rollback procedure](docs/OPERATIONS.md#upgrade-and-restore). Version 1.1.0 keeps journal schema 7 from 0.9.0. Upgrade all three services together with the same project name, data volumes and credentials. Existing registries take precedence over the initial repository environment. Check status from the source Compose directory after upgrading.
+Follow the [backup, upgrade and rollback procedure](docs/OPERATIONS.md#upgrade-and-restore). Version 1.1.1 keeps journal schema 7 from 0.9.0. Upgrade all three services together with the same project name, data volumes and credentials. Existing registries take precedence over the initial repository environment. Check status from the source Compose directory after upgrading.
 
 ```sh
 docker compose exec -T verify python3 /opt/harbor.py status
@@ -238,7 +244,7 @@ Use `.env` for service settings and initial branch defaults. Recreate affected s
 
 ## What PASS means
 
-By default the selected Lake targets built successfully, the declaration audit found no unfinished proofs and `lake --wfail build` passed. Check the report for the kernel replay status. Ensure the root modules import all proofs you expect to check. A passing build cannot rule out hidden warnings, new axioms or omitted modules. Review critical theorems with `#print axioms`. LeanHarbor is intended for trusted code. Read the [security model](SECURITY.md) before deploying.
+By default the selected Lake targets built successfully, the declaration audit found no unfinished proofs and the strict warning policy passed. Check the report for the kernel replay status. Ensure the root modules import all proofs you expect to check. A passing build cannot rule out hidden warnings, new axioms or omitted modules. Review critical theorems with `#print axioms`. LeanHarbor is intended for trusted code. Read the [security model](SECURITY.md) before deploying.
 
 Before retiring an existing workflow, compare targets and any additional tests or lint commands. Try one failing proof and one fix on a trusted test branch. Check branch protection rules for required CI checks. LeanHarbor does not run other workflows or provide PR merge checks.
 

@@ -56,6 +56,7 @@ def normalize(data):
 
     project = dict(repo=field("repo"), branch=field("branch", "main"),
                    version_policy=field("version_policy", "pinned"),
+                   warning_policy=field("warning_policy", "project", 8),
                    checkpoint_mode=field("checkpoint_mode", "off", 8),
                    leanchecker=field("leanchecker", "inherit"),
                    checks=checks.normalize(data.get("checks", "")),
@@ -107,6 +108,7 @@ def update(action, data):
             # Clients predating the new settings must not silently disable checks.
             data = {**proof_guard.settings(entry),
                     **{key: entry.get(key, default) for key, default in scheduling.DEFAULTS.items()},
+                    "warning_policy": entry.get("warning_policy", "project"),
                     "checkpoint_mode": entry.get("checkpoint_mode", "off"),
                     **{key: entry.get(key, "") for key in LIMIT_RANGES},
                     **{key: entry.get(key, value) for key, value in run_defaults().items()},
@@ -450,6 +452,7 @@ def dashboard(selected):
         if project.get("paused"):
             result["state"] = "PAUSED"
         row = run_defaults() | scheduling.DEFAULTS | project | result | proof_guard.settings(project)
+        row.setdefault("warning_policy", worker.warning_policy)
         row.setdefault("checkpoint_mode", "off")
         row["schedule"] = scheduling.decide(project)
         if result["state"] == "PENDING":

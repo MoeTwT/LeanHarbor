@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "LeanHarbor verification API",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "description": "Stable bearer API for trusted Lean repositories. Ignore unknown response fields. Timestamps are Unix seconds and duration_ms is in milliseconds."
   },
   "servers": [
@@ -1618,6 +1618,12 @@
           },
           "paused": {
             "type": "boolean"
+          },
+          "warning_policy": {
+            "enum": [
+              "project",
+              "all"
+            ]
           }
         },
         "required": [
@@ -1983,6 +1989,33 @@
             "items": {
               "type": "object"
             }
+          },
+          "warnings": {
+            "type": "object",
+            "properties": {
+              "policy": {
+                "enum": [
+                  "project",
+                  "all"
+                ]
+              },
+              "project": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "dependency": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "unknown": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "blocking": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
           }
         }
       },
@@ -2000,7 +2033,16 @@
               "diagnostics": {
                 "type": "array",
                 "items": {
-                  "type": "object"
+                  "type": "object",
+                  "properties": {
+                    "origin": {
+                      "enum": [
+                        "project",
+                        "dependency",
+                        "unknown"
+                      ]
+                    }
+                  }
                 }
               },
               "audit": {

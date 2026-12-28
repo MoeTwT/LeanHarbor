@@ -30,3 +30,4 @@ docs/*
 !docs/openapi.json
 !lake_sources.py
 !resources.py
+!warning_policy.py

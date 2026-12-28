@@ -180,6 +180,7 @@ def _private(run):
                 options=_pick(options, ("mode", "targets", "strict", "fail_fast", "leanchecker")),
                 limits=_pick(run.get("limits") or {}, _LIMITS),
                 provenance=_pick(execution, ("resumed_from", "replay_from", "recovered_from", "checkpoint_mode")),
+                warnings=_pick(audit.get("warnings") or {}, ("policy", "project", "dependency", "unknown", "blocking")),
                 environment=env, statements=watched, modules=_safe(audit.get("modules")),
                 axioms=_pick(audit, ("axioms", "declared_axioms")),
                 axiom_review=_pick(policy.get("axioms") or {}, ("allowed", "blocked", "missing_theorems")),
@@ -215,6 +216,8 @@ def _commands(data):
         if all(m and not m.startswith("-") and m.isprintable() and "[omitted]" not in m for m in modules):
             cmd.append(shlex.join(["lake", "env", "leanchecker", "--verbose", *_roots(modules)]))
     if opts.get("strict"):
+        if data.get("warnings", {}).get("policy") == "project":
+            cmd.append("# This independent check is stricter: Lake also fails on dependency warnings.")
         cmd.append(shlex.join(["lake", "--wfail", "build", *targets]))
     for argv in env.get("checks") or []:
         if argv is None:

@@ -10,7 +10,7 @@ import sqlite3
 import time
 import zlib
 
-from lake_sources import path_packages
+from warning_policy import Sources
 from lean_diagnostics import MAX_ITEMS, diagnostics, github_source_url
 
 
@@ -53,50 +53,17 @@ ORDER = f"COALESCE(position,CASE WHEN request IS NULL THEN seq ELSE seq-{2**63 -
 DEFAULT_OPTIONS = {"mode": "inherit", "targets": "", "fail_fast": True}
 
 
-def _package_source(work, roots, file):
-    # Lake may report a path relative to the package that emitted the diagnostic.
-    # Resolve only unambiguous, real sources inside this checkout.
-    if not file.endswith(".lean") or Path(file).is_absolute() or ".." in Path(file).parts:
-        return file
-    matches = []
-    for base in (work, *roots):
-        path = base / file
-        if path.is_file() and path.resolve() == work.resolve() / path.relative_to(work):
-            matches.append(path.relative_to(work).as_posix())
-            if len(matches) > 1:
-                break
-    return matches[0] if len(matches) == 1 else None
-
-
 def merge_diagnostics(text, first_error=None, work_root=None):
-    items = diagnostics(text)
+    annotate = Sources(work_root).annotate if work_root else None
+    items = diagnostics(text, annotate)
+    if first_error and annotate:
+        first_error = dict(first_error)
+        annotate(first_error)
     if first_error and first_error not in items:
         items.insert(0, dict(first_error))
         if len(items) > MAX_ITEMS:
             drop = next((i for i in reversed(range(len(items))) if items[i]["level"] != "error"), -1)
             items.pop(drop)
-    if work_root and items:
-        work = Path(work_root)
-        try:
-            roots = path_packages(work)
-        except (OSError, ValueError, TypeError, RuntimeError):
-            # A malformed manifest must not prevent recording the build failure.
-            roots = []
-        resolved = {}
-        for item in items:
-            original = item["file"]
-            file = item["file"] = original.removeprefix(str(work) + "/")
-            if not roots or original != file or not file:
-                continue
-            if file not in resolved:
-                try:
-                    resolved[file] = _package_source(work, roots, file)
-                except (OSError, ValueError, RuntimeError):
-                    resolved[file] = None
-            if resolved[file] is None:
-                item["source_unresolved"] = True
-            else:
-                item["file"] = resolved[file]
     return items
 
 

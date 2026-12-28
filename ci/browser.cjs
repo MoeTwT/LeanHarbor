@@ -205,6 +205,9 @@ const assert = require('node:assert/strict');
       await p.keyboard.press('Escape');
     };
     const resources = async mobile => {
+      assert.equal(await p.inputValue('#warningPolicy'),'project');
+      assert((await p.innerText('#warningPolicy')).includes(mobile?'All sources':'全部警告'));
+      if(mobile) await p.selectOption('#warningPolicy','all');
       await p.click('#resourceSettings > summary');
       assert.equal(await p.inputValue('#scheduleTimezone'),'UTC');
       assert.equal(await p.inputValue('#checkpointMode'),'off');
@@ -231,6 +234,7 @@ const assert = require('node:assert/strict');
         assert.equal(await p.inputValue('#scheduleEnd'),'06:00');
         assert.equal(await p.inputValue('#nightReplayThreads'),'2');
         assert.equal(await p.inputValue('#checkpointMode'),'reuse');
+        assert.equal(await p.inputValue('#warningPolicy'),'all');
         assert(!await p.isVisible('#scheduleWait'));
       }
       await p.keyboard.press('Escape');
@@ -250,8 +254,13 @@ const assert = require('node:assert/strict');
       const panel=document.getElementById('auditSection'),saved=[...panel.childNodes];
       renderAudit({declarations_complete:false,theorem_count:0,unfinished_count:0,modules:['Example'],axioms:[],resources:sample});
       const report=panel.textContent;
+      renderAudit({declarations_complete:false,warnings:{policy:'project',project:2,dependency:31,unknown:1,blocking:3}});
+      const warningPanel=panel.textContent;
+      const issues=diagnosticMarkup(['project','dependency','unknown','<script>'].map(origin=>({
+        level:'warning',file:'Example.lean',line:2,column:4,origin,message:'deprecated'
+      })));
       panel.replaceChildren(...saved);
-      return {report,live:progress.textContent,replay:replayPanel(sample,true),location:issueLocation({file:'',line:0,column:0}),
+      return {report,warningPanel,issues,live:progress.textContent,replay:replayPanel(sample,true),location:issueLocation({file:'',line:0,column:0}),
         legacy:incompleteAudit({theorem_count:3,ok:false})};
     });
     for(const text of [auditUI.live,auditUI.report,auditUI.replay])
@@ -259,6 +268,10 @@ const assert = require('node:assert/strict');
     assert(auditUI.report.includes('未知') && auditUI.report.includes('计划检查的模块') && !auditUI.report.includes('已审计模块'));
     assert(!auditUI.live.includes('最后输出的模块') && !auditUI.legacy && auditUI.location==='运行时异常');
     for(const text of [auditUI.live,auditUI.report,auditUI.replay]) assert(text.includes('85%'));
+    assert(!auditUI.report.includes('构建警告'));
+    for(const label of ['项目源码','第三方依赖','来源不明']) assert(auditUI.issues.includes(label));
+    assert(!auditUI.issues.includes('<script>'));
+    for(const label of ['构建警告','项目源码2','第三方依赖31','来源不明1','阻止通过3']) assert(auditUI.warningPanel.includes(label));
     const planUI=await p.evaluate(()=>{
       const box=document.createElement('details');
       box.innerHTML='<summary></summary><div></div>';
@@ -280,9 +293,9 @@ const assert = require('node:assert/strict');
     const specFile=p.waitForEvent('download');
     await p.click('#apiSpec');
     const spec=JSON.parse(require('node:fs').readFileSync(await (await specFile).path(),'utf8'));
-    assert.equal(spec.info.version,'1.1.0');
+    assert.equal(spec.info.version,'1.1.1');
     assert(spec.paths['/verify'].post);
-    assert.equal(await p.innerText('#appVersion'),'v1.1.0');
+    assert.equal(await p.innerText('#appVersion'),'v1.1.1');
     await snap('about100');
     await p.click('#dashboardNav');
     await p.click('#liveExecution > summary');
@@ -318,6 +331,8 @@ const assert = require('node:assert/strict');
     await p.goto(url+'en');
     assert(await p.evaluate(()=>resourcePlan({build_threads:2,reasons:['memory_unknown']}).includes('Available memory unknown') &&
       resourcePlan({inspector:'native'}).includes('Native inspector') && mappingWarning({peak_map_count:86,max_map_count:100}).includes('Process mappings')));
+    assert(await p.evaluate(()=>warningSummary({policy:'all',blocking:2}).includes('All sources') &&
+      issueOrigin({level:'warning',origin:'dependency'})==='Dependency' && issueOrigin({level:'warning'})==='Unknown source'));
     await p.setViewportSize({width:360,height:800});
     await p.click('#edit');
     await resources(true);

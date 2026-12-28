@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Required, TypedDict
 from urllib.parse import urlencode, urlsplit
 
-CLIENT_VERSION = "1.1.0"
+CLIENT_VERSION = "1.1.1"
 EXPORT_TYPES = {"html": "text/html", "md": "text/markdown", "json": "application/json",
                 "svg": "image/svg+xml"}
 INLINE_LIMIT = 64 * 1024
@@ -201,6 +201,22 @@ def dependency_snapshot(info, *extra_fields):
     return snapshot
 
 
+def summary_diagnostics(items):
+    """Keep potentially blocking evidence ahead of dependency noise when clipping."""
+    if len(items) <= 40:
+        return items
+
+    def priority(item):
+        if item.get("level") == "error":
+            return 0
+        if item.get("level") == "warning":
+            # Older servers may not supply an origin. Never infer it from the path.
+            return 2 if item.get("origin") == "dependency" else 1
+        return 3
+
+    return sorted(items, key=priority)[:40]
+
+
 class Client:
     def __init__(self, config=None):
         self.api_version = os.environ.get("LEANHARBOR_API_VERSION", "auto")
@@ -376,10 +392,11 @@ class Client:
                     trial_log = trial.get("log") or ""
                     upgrade["log"] = trial_log[-8192:]
                     upgrade["log_truncated"] = bool(trial.get("log_truncated") or len(trial_log) > 8192)
+                    items = [item for item in trial.get("diagnostics") or [] if isinstance(item, dict)]
                     upgrade["diagnostics"] = [
                         {k: v[:1024] if isinstance(v, str) else v for k, v in item.items()
-                         if k in ("file", "line", "column", "level", "message", "context")}
-                        for item in (trial.get("diagnostics") or [])[:40] if isinstance(item, dict)]
+                         if k in ("file", "line", "column", "level", "origin", "message", "context")}
+                        for item in summary_diagnostics(items)]
                 row["upgrade"] = upgrade
             rows.append(row)
         return rows
@@ -501,8 +518,7 @@ class Client:
             raise ClientError("Invalid report diagnostics")
         if len(items) > 40:
             report["diagnostics_truncated"] = True
-            items = sorted(items, key=lambda item: item.get("level") != "error")[:40]
-        report["diagnostics"] = items
+        report["diagnostics"] = summary_diagnostics(items)
         if audit := section(report, "audit"):
             report["audit"] = {k: v for k, v in audit.items()
                                if k not in ("theorems", "modules", "statements")}
@@ -712,7 +728,9 @@ TOOLS: dict[str, tuple[str, dict[str, Argument], list[str]]] = {
                ["id"]),
     "report": (("Read a run by history id or result.run_id, including automatic runs. "
                 "On 0.8.0+, execution includes stage_seconds and the source runs of reused stages. "
-                "Check audit_progress for live updates and audit.policy for statement changes, axiom dependencies and coverage. Use full for statement text and complete source lists."),
+                "Check audit_progress for live updates and audit.policy for statement changes, axiom dependencies and coverage. "
+                "On 1.1.1+, audit.warnings records policy and counts, and diagnostic origin identifies project, dependency or unknown. "
+                "Summaries prioritize errors and project or unknown warnings. Use full for all retained diagnostics, statement text and source lists."),
                {"id": STRING, "full": {"type": "boolean"}}, ["id"]),
     "verify": (("Queue verification of an already pushed, trusted commit on a monitored branch. "
                 "Scheduling may delay admission. Paper mode bypasses audit and replay checkpoints. "
@@ -803,7 +821,8 @@ def main():
     install.add_argument("--desktop", action="store_true",
                          help="Register directly in the desktop host config without Codex CLI")
     for name, (desc, props, required) in TOOLS.items():
-        tool = commands.add_parser(name, help=desc if name != "export" else
+        tool = commands.add_parser(name, description=desc if name == "report" else None,
+                                   help=desc if name != "export" else
                                    "Download a completed run report to a new file (full JSON by default)")
         if name == "export":
             tool.add_argument("--output", "-o", required=True, help="New output file; existing files are preserved")

@@ -17,6 +17,7 @@ trap cleanup EXIT
 "$engine" exec -i "$name" python3 - "$version" <<'PY'
 import json, os, sys, time, urllib.request
 assert os.getuid() != 0
+assert sys.version_info[:2] == (3, 15), sys.version
 def get(path):
     request = urllib.request.Request("http://127.0.0.1:8787" + path,
         headers={"Authorization": "Bearer " + os.environ["API_TOKEN"]})

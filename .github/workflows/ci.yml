@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.11', '3.13']
+        python: ['3.11', '3.15']
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,6 +46,9 @@ jobs:
           ref: 7ed61aac57462666676797aa4b128e6405befb63
           path: legacy-release
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
       - run: |
           python3 -I ci/compatibility.py legacy-release
           python3 -I ci/compatibility.py previous-release
@@ -61,6 +64,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
       - name: Install pinned Lean for local fixtures
         run: |
           curl -fsSL --retry 3 https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz -o /tmp/elan.tar.gz
@@ -84,6 +90,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

@@ -792,6 +792,7 @@ function editor(p) {
   if(p) for(const el of $('settings').elements) if(el.name) el.value=p[el.name]??'';
   $('settings').elements.leanchecker.value=p?.leanchecker || 'inherit';
   $('settings').elements.version_policy.value=p?.version_policy || 'pinned';
+  $('warningPolicy').value=p?.warning_policy||'project';
   $('verifyMode').value=p?.verify_mode||'inherit';
   $('queuePolicy').value=p?.queue_policy||'all';
   $('failFast').value=p?.fail_fast||'yes';
@@ -1560,8 +1561,14 @@ function issueLocation(d) {
   if(!d.file) return tr('运行时异常','Runtime exception');
   return d.file+':'+d.line+':'+d.column;
 }
+function issueOrigin(d) {
+  if(!d.origin && d.level!=='warning') return '';
+  if(d.origin==='project') return tr('项目源码','Project');
+  if(d.origin==='dependency') return tr('第三方依赖','Dependency');
+  return tr('来源不明','Unknown source');
+}
 function issueText(d,run) {
-  return [run.repo+' @ '+run.sha,issueLocation(d)+': '+d.level+': '+d.message,d.context,
+  return [run.repo+' @ '+run.sha,issueOrigin(d),issueLocation(d)+': '+d.level+': '+d.message,d.context,
     d.truncated?truncatedLabel:''].filter(Boolean).join('\n');
 }
 function diagnosticMarkup(items,run) {
@@ -1581,9 +1588,11 @@ function diagnosticMarkup(items,run) {
       const copy=run?'<button class="plain copyIssue" data-issue="'+index+'" aria-label="'+esc(tr('复制诊断 ','Copy diagnostic ')+path)+'">'+icon('copy')+tr('复制诊断','Copy diagnostic')+'</button>':'';
       const context=d.context?'<pre class="issueContext" tabindex="0">'+d.context.split('\n').map(line=>
         /^\s*⊢/.test(line)?'<span class="issueGoal">'+esc(line)+'</span>':esc(line)).join('\n')+'</pre>':'';
+      const origin=issueOrigin(d);
+      const badge=origin?'<small>'+esc(origin)+'</small>':'';
       const goals=d.goals?.length;
       const count=goals?'<small>'+goals+tr(' 个证明目标',goals===1?' goal':' goals')+'</small>':'';
-      return '<article class="issue"><div class="issueHead"><b class="'+(d.level==='warning'?'warning':d.level==='info'?'info':'danger')+'">'+esc(labels[d.level]||d.level)+'</b>'+source+count+copy+'</div>'+
+      return '<article class="issue"><div class="issueHead"><b class="'+(d.level==='warning'?'warning':d.level==='info'?'info':'danger')+'">'+esc(labels[d.level]||d.level)+'</b>'+badge+source+count+copy+'</div>'+
         '<pre class="issueMessage">'+esc(d.message)+'</pre>'+context+
         (d.truncated?'<p class="issueTruncated warning">'+truncatedLabel+'</p>':'')+'</article>';
     }).join('');
@@ -1741,6 +1750,16 @@ function incompleteAudit(audit) {
   return audit?.declarations_complete===false || (audit?.declarations_complete!==true &&
     audit?.ok!==true && !audit?.theorem_count && !audit?.theorems?.length);
 }
+function warningSummary(w) {
+  if(!w || typeof w!=='object' || Array.isArray(w)) return '';
+  const count=n=>Number.isSafeInteger(n)&&n>=0?n:'—';
+  const policy=w.policy==='project'?tr('项目及来源不明','Project and unknown sources'):
+    w.policy==='all'?tr('全部来源','All sources'):tr('未知','Unknown');
+  const rows=[[tr('项目源码','Project'),w.project],[tr('第三方依赖','Dependency'),w.dependency],
+    [tr('来源不明','Unknown source'),w.unknown],[tr('阻止通过','Blocking'),w.blocking]];
+  return '<h3>'+tr('构建警告','Build warnings')+' · '+policy+'</h3><div class="auditStats">'+
+    rows.map(([label,n])=>'<div>'+label+'<b>'+count(n)+'</b></div>').join('')+'</div>';
+}
 function renderAudit(audit) {
   const panel=$('auditSection');
   if(detailRun?.options?.mode==='quick') {
@@ -1762,6 +1781,7 @@ function renderAudit(audit) {
     [tr('内核复检','Kernel replay')+(mode?' · '+mode:''),kernel[audit.leanchecker]||tr('未执行','Not run')]
   ];
   panel.innerHTML='<div class="auditStats">'+stats.map(([label,n])=>'<div>'+esc(label)+'<b>'+esc(n)+'</b></div>').join('')+'</div>'+
+    warningSummary(audit.warnings)+
     (audit.toolchain==='v4.36.0' && [139,-11].includes(audit.leanchecker_exit_code??audit.replay?.exit_code)?replayAdvisory():'')+
     (incomplete?'<p class="message">'+tr('声明检查未完成，无法确认定理、公理及模块覆盖情况。','Declaration audit incomplete. Theorems, axioms and module coverage are unconfirmed.')+'</p>':proofPanel(audit,detailRun))+
     (audit.resources?'<h3>'+tr('声明检查','Declaration audit')+'</h3>'+replayPanel(audit.resources,false,true):'')+

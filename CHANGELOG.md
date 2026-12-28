@@ -1,5 +1,12 @@
 # LeanHarbor milestones
 
+## LeanHarbor 1.1.1
+
+- Run the container and primary CI checks on Python 3.15. Retain Python 3.11 compatibility tests.
+- Distinguish project, dependency and unresolved build warnings. Strict mode defaults to blocking project and unresolved warnings. Choose all sources to retain the prior policy.
+- Keep proof checks, build errors and requested replay mandatory. Count warnings from command output before truncation and label their origins in the dashboard, HTTP API and CLI/MCP.
+- Preserve journal schema 7. Upgrade the services together and refresh the standalone client.
+
 ## LeanHarbor 1.1.0
 
 - Size build and replay concurrency against visible CPU and memory budgets. Record the decision in the dashboard, history and API. Add read-only CLI `resources` and MCP `leanharbor_resources`.

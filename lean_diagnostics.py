@@ -74,7 +74,7 @@ def _goals(context):
     return ["\n".join(parts).strip() for parts in goals]
 
 
-def diagnostics(text):
+def diagnostics(text, annotate=None):
     """Keep multiline hypotheses and goals, reserving space for late errors.
 
     Prefer errors over warnings over informational messages when a limit is hit.
@@ -91,6 +91,10 @@ def diagnostics(text):
         if current is None:
             return
         level = current["level"]
+        if annotate:
+            annotate(current)
+            if level == "warning" and current["origin"] == "dependency":
+                level = "dependency"
         if len(groups[level]) >= MAX_ITEMS or sizes[level] >= MAX_TEXT:
             return
         body = "\n".join(context).rstrip("\n")
@@ -117,7 +121,7 @@ def diagnostics(text):
 
     selected = []
     total = 0
-    for level in ("error", "warning", "info"):
+    for level in ("error", "warning", "dependency", "info"):
         for index, cost, item in groups[level]:
             if len(selected) >= MAX_ITEMS or total + cost > MAX_TEXT:
                 break
