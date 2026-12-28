@@ -23,6 +23,15 @@ class WarningPolicy(unittest.TestCase):
         (self.work / "lake-manifest.json").write_text(json.dumps({
             "packages": [dict(type="path", dir="vendor/Library"), dict(type="git", name="mathlib")]}))
 
+    def test_lake_status_is_not_a_diagnostic(self):
+        progress = ("[Run] Mode full | targets default | strict True | replay yes | fast fail True\n"
+                    "✔ [56/67] Built Cache.Warning:c.o (618ms)\n"
+                    "✔ [57/67] Replayed Mathlib.Lean.Exception (30ms)\n")
+        scan = WarningScan(self.work, "all", True)
+        scan.feed(progress)
+        self.assertEqual(scan.finish(), dict(policy="all", dependency=0, project=0, unknown=0, blocking=0))
+        self.assertEqual(merge_diagnostics(progress, work_root=self.work), [])
+
     def test_stream_and_truncation(self):
         scan = WarningScan(self.work, "project", True)
         text = "warning: Lib.lean:2:3: deprecated\r\n" * 1100 + "Main.lean:4:3: warning: unused"

@@ -340,6 +340,12 @@ const assert = require('node:assert/strict');
     await p.fill('#signin input', process.env.TEST_PASSWORD);
     await p.click('#signin button');
     await p.waitForSelector('#auditProgress .replayPanel');
+    assert((await p.innerText('#logs')).includes('fast fail True'));
+    assert.equal(await p.locator('#logs .good').filter({hasText:'Cache.Warning:c.o'}).count(),1);
+    await p.click('#errors');
+    assert.equal(await p.innerText('#logs'),'当前日志没有错误或警告');
+    await p.click('#errors');
+    assert((await p.innerText('#logs')).includes('Cache.Warning:c.o'));
     assert((await p.innerText('#metrics')).includes('9.3 GiB / 12.0 GiB'));
     const memory = await p.innerText('#auditProgress .replayPanel');
     assert(memory.includes('9.3 GiB') && memory.includes('12.0 GiB') && !memory.includes('9.9 GiB'));
@@ -421,6 +427,30 @@ const assert = require('node:assert/strict');
     assert(warningUI.clipped.text.startsWith('partial') && warningUI.clipped.text.includes('custom'));
     assert(!warningUI.open && !warningUI.truncated && !warningUI.strict);
     assert.deepEqual(warningUI.indexes,['0']);
+    // Severity comes from the record, not the module, path or quoted message.
+    const logCases={
+      good:['✔ [1/4] Built Cache.Warning:c.o (618ms)','✔ [3/4] Replayed Demo.Error',
+        '[4/4] Built Test.SorryAx','PASS  Demo.Failure'],
+      cmd:['$ lake build Demo.Failure Test.Sorry'],
+      '':['[Run] Mode daily | targets Demo.Error | strict True | replay no | fast fail False',
+        '→ Example/Error  main','[1/2] Building Demo.Error','ℹ [1/4] Built Mathlib.Lean.Exception',
+        'info: Test.lean:1:0: Demo.Error','Demo/Error.lean:1:0: info: warning: example',
+        'trace: ./Error.lean','OAI/Error.lean','Mathlib.Lean.Exception','Cache.Warning:c.o',
+        'Demo.SorryAx','./Example/Sorry.lean','Compiled src/fail/Foo.lean',
+        '12 passed, 0 failed','failed: 0','No error found'],
+      warn:['⚠ [2/4] Built Demo.Error','warning: Error.lean:1:2: failed to simplify',
+        'Dir with spaces/Exception.lean:2:1: warning(linter): unused','declaration uses `sorry`',
+        'warning: declaration depends on sorryAx'],
+      bad:['✖ [1/4] Building Cache.Warning','error(lean.unknownIdentifier): Warning.lean:1:2: unknown name',
+        'Cache/Warning.lean:1:3: error: unsolved goals','uncaught exception: mapping failed',
+        '[Audit] Fast fail: unfinished declaration. Remaining checks skipped.',
+        'FAIL  Strict warning policy','fatal: checkout failed','check failed: 1','0 failed, 1 error',
+        'FAIL  Warning.lean:2:3: warning: blocked','[Audit] Import mapping failed. Retrying.']
+    };
+    for(const [kind,lines] of Object.entries(logCases)) {
+      const actual=await p.evaluate(lines=>lines.map(logLineKind),lines);
+      lines.forEach((line,i)=>assert.equal(actual[i],kind,line));
+    }
     const planUI=await p.evaluate(()=>{
       const box=document.createElement('details');
       box.innerHTML='<summary></summary><div></div>';
@@ -507,8 +537,11 @@ const assert = require('node:assert/strict');
     assert(await p.evaluate(()=>document.querySelector('#runDetail').scrollWidth<=document.querySelector('#runDetail').clientWidth+1));
     await snap('diagnostics-mobile');
     await p.click('#logTab');
+    assert((await p.innerText('#historyLogs')).includes('Cache.Warning:c.o'));
     await p.click('#historicalErrors');
-    assert((await p.innerText('#historyLogs')).includes('⊢ a + 1 ≤ n'));
+    const filtered=await p.innerText('#historyLogs');
+    for(const text of ['unsolved goals','⊢ a + 1 ≤ n','unused variable','FAIL  Build failed']) assert(filtered.includes(text));
+    for(const text of ['fast fail','Cache.Warning:c.o','Arithmetic.Exception']) assert(!filtered.includes(text));
     await p.click('#closeDetail');
     await cacheTests(true);
     await proofTests(true);

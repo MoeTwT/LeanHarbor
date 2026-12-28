@@ -1,5 +1,9 @@
 # LeanHarbor milestones
 
+## Unreleased
+
+- Fix false alarms in live and historical logs. Successful Lake builds such as `Cache.Warning:c.o` and the `fast fail` setting no longer appear in the errors filter. Lean diagnostic levels take precedence over words in file names and messages. Verification and strict warning policies are unchanged.
+
 ## LeanHarbor 1.1.3
 
 - Scan disk usage on demand in the signed-in dashboard. Confirm cleanup across all target sets for the selected repository and branch, choosing between root `.lake/build` directories and complete checkouts with dependencies.

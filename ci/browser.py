@@ -106,6 +106,10 @@ def main():
         worker.replay_status = None
         worker.execution = dict(checkpoint_mode="reuse", recovered_from="1234abcd" + "0"*24,
                                 reused=[], checkpoints=["audit"], stage_seconds=dict(build=3.1, audit=1.2))
+        progress = ("[Run] Mode full | targets default | strict True | replay yes | fast fail True\n"
+                    "$ lake exe cache get\n✔ [56/67] Built Cache.Warning:c.o (618ms)\n"
+                    "✔ [67/67] Built cache:exe (1.4s)\n")
+        worker.logfile.write_text(progress)
         worker.stage("replay")
         worker.progress("replay", audit_progress=dict(phase="replay", updated=worker.started,
                         elapsed=5, replay=dict(memory_bytes=round(9.9*2**30),
@@ -127,9 +131,10 @@ def main():
         failed.started = int(time.time())
         failed.replay_status = None
         failed.failure = dict(kind="lean_error", stage="build", exit_code=1)
-        log = ("$ lake build\nerror: Arithmetic/Bounds.lean:42:8: unsolved goals\n"
+        log = (progress + "$ lake build\nerror: Arithmetic/Bounds.lean:42:8: unsolved goals\n"
                "case step\nn k : ℕ\nhn : 0 < n\nhk : k ≤ n\nh : k + 1 ≤ n\n"
                "a b : ℕ\nha : a ≤ b\nhb : b ≤ k\n⊢ a + 1 ≤ n\n"
+               "✔ [3/4] Replayed Arithmetic.Exception (50ms)\n"
                "warning: Arithmetic/Bounds.lean:53:2: unused variable `m`\n"
                "error: build failed\nFAIL  Build failed\n")
         failed.logfile.write_text(log)

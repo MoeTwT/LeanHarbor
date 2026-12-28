@@ -694,15 +694,33 @@ function logView(text,run,button,only,truncated=run?.log_truncated) {
   button.textContent=(open?tr('折叠第三方警告','Collapse dependency warnings'):tr('展开第三方警告','Show dependency warnings'))+' · '+folded.count;
   return logMarkup(open?text:folded.text,only,!open && folded.count>0);
 }
+function logLineKind(line) {
+  // Read the record type before looking at names, command arguments or "fast fail" settings.
+  if(line.startsWith('$ ')) return 'cmd';
+  if(/^(?:→ |\[Run\] Mode |ℹ|[⠁-⣿]|\[\d+\/\d+\] Building |Building \S+ \()/.test(line)) return '';
+  if(/^(?:✔|PASS(?:\s|$)|Build completed successfully\b|\[\d+\/\d+\] (?:Built|Replayed) )/.test(line)) return 'good';
+  if(/^(?:✖|(?:FAIL|ERROR)(?:\s|$)|Some required targets logged failures:)/.test(line)) return 'bad';
+  if(/^⚠/.test(line)) return 'warn';
+  // Lake puts the level first, plain Lean puts it after the source location.
+  const level=/^(error|warning|info|trace)(?:\([^()]*\))?:/i;
+  const header=level.exec(line) || level.exec(line.replace(/^\S.*?\.lean:\d+:\d+:\s*/i,''));
+  if(header) {
+    const kind=header[1].toLowerCase();
+    return kind==='error'?'bad':kind==='warning'?'warn':'';
+  }
+  // In free-form output, skip zero counts and components of file or module names.
+  const text=line.replace(/\b(?:no (?:error|exception|failure)\b|0 failed(?=\s*(?:[,;.)]|$))|failed[:=]\s*0\b)/gi,'');
+  if(/(?:^|[^\w./\\-])(?:error|fail(?:ed|ure)?|exception)\b(?![\\/.-]\w)|\bfatal:/i.test(text)) return 'bad';
+  if(/(?:^|\s)warning(?:\([^()]*\))?:|(?:^|[^\w./\\-])sorry(?:Ax)?\b(?![\\/.-]\w)/i.test(line)) return 'warn';
+  return '';
+}
 function logMarkup(raw,only,folded=false) {
   const lines=raw.split('\n');
-  const isError=t=>/(\berror\b|\bfail(ed|ure)?\b|^✖|fatal:|\bexception\b)/i.test(t);
-  const isWarning=t=>/warning(?:\([^()]*\))?:|sorry|^⚠/i.test(t);
   // Keep every case, local hypothesis and goal up to the next Lean/Lake record.
-  const boundary=/^(?:\$ |→ |[✔✖⚠ℹ⠁-⣿]|\[\d+\/\d+\]|\[(?:Audit|Replay|Limits|Quick|Run|Transfer|Cache|Strict|Check)\]|(?:PASS|FAIL|CANCELLED|INTERRUPTED)\b|Audit: |Build completed|Building \S+ \(|Some required targets logged failures:|(?:error|warning|info|trace)(?:\([^()]*\))?:|\S.*\.lean:\d+:\d+:)/i;
+  const boundary=/^(?:\$ |→ |[✔✖⚠ℹ⠁-⣿]|\[\d+\/\d+\]|\[(?:Audit|Replay|Limits|Quick|Run|Transfer|Cache|Strict|Check|Resources|Checkpoint)\]|(?:PASS|FAIL|CANCELLED|INTERRUPTED)\b|Audit: |Build completed|Building \S+ \(|Some required targets logged failures:|(?:error|warning|info|trace)(?:\([^()]*\))?:|\S.*\.lean:\d+:\d+:)/i;
   let include=false;
   const content=lines.map(line=>{
-    const kind=isError(line)?'bad':isWarning(line)?'warn':/^(PASS|✔|Build completed)/.test(line)?'good':line.startsWith('$')?'cmd':'';
+    const kind=logLineKind(line);
     if(only) {
       if(boundary.test(line)) include=false;
       if(kind==='bad'||kind==='warn') include=true;
