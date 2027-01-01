@@ -2,6 +2,8 @@
 
 [安装](#在-dsm-上安装) · [升级、备份与排查](docs/OPERATIONS.md#中文) · [HTTP API v1](docs/API.md) · [OpenAPI](docs/openapi.json) · [本地 Codex 接入](docs/CODEX.md) · [English](README.md) · [安全说明](SECURITY.md) · [Apache-2.0](LICENSE)
 
+[产品与工程规划](docs/zh-CN/README.md) · [1.2.0 版本范围](docs/zh-CN/releases/1.2.0/SCOPE.md) · [开发任务清单](docs/zh-CN/releases/1.2.0/DEVELOPMENT.md)
+
 在自己的 NAS 上自动验证多个 GitHub 仓库的 Lean 4 证明。v1.1.4 通过中英文面板查看逐提交验证历史、错误位置和定理依赖，也可以让同一局域网的 Codex 按 SHA 请求验证并获取报告。适用于 x86-64 Linux 和装有 Container Manager 的群晖，无需公网端口、域名、Webhook 或 GitHub Actions。
 
 加载模块失败时，请对照进程映射数峰值、宿主机 `vm.max_map_count`、容器内存和系统日志。映射失败本身无法证明进程被 OOM 终止。LeanHarbor 不会修改宿主机限制。

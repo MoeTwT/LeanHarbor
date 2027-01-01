@@ -4,6 +4,8 @@
 
 [简体中文 · 群晖安装指南](README.zh-CN.md) · [Connect local Codex](docs/CODEX.md) · [Configuration](#configuration) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
 
+[Product and engineering plans](docs/README.md) · [1.2.0 scope](docs/releases/1.2.0/SCOPE.md) · [Development checklist](docs/releases/1.2.0/DEVELOPMENT.md)
+
 LeanHarbor monitors trusted GitHub repositories and verifies their latest Lean 4 commits on your x86-64 Linux machine or NAS. Manage branches, trigger checks and follow Lake output in an English or Simplified Chinese dashboard. No GitHub Actions runner, webhook or public port is required.
 
 The dashboard follows your browser language. Use the language button in the header to save your choice. During setup it shows the Lean toolchain download size and Mathlib cache file counts when available. If the total is unknown, the progress bar stays indeterminate.
