@@ -1,5 +1,6 @@
 """Durable commit queue, exact-SHA requests and per-attempt verification reports."""
 from contextlib import contextmanager
+import hashlib
 import hmac
 import json
 import os
@@ -10,6 +11,7 @@ import sqlite3
 import time
 import zlib
 
+import verification_records
 from warning_policy import Sources
 from lean_diagnostics import MAX_ITEMS, diagnostic_priority, diagnostics, github_source_url
 
@@ -43,6 +45,11 @@ CREATE INDEX IF NOT EXISTS active_shares ON shares(run_id,expires);
 CREATE INDEX IF NOT EXISTS share_expiry ON shares(expires);
 CREATE TABLE IF NOT EXISTS run_limits (run_id TEXT PRIMARY KEY, settings TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_dependencies (run_id TEXT PRIMARY KEY, snapshot TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS job_snapshots (
+    job_id TEXT PRIMARY KEY, scope_digest TEXT NOT NULL, checksum BLOB NOT NULL, payload BLOB NOT NULL
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS immutable_job_snapshot BEFORE UPDATE ON job_snapshots
+BEGIN SELECT RAISE(ABORT, 'Job snapshots are immutable'); END;
 """
 FIELDS = ("id,repo,branch,sha,subject,request,attempt,state,started,finished,"
           "duration_ms,stage,summary,options,failure,log_truncated,execution")
@@ -51,6 +58,45 @@ FIELDS = ("id,repo,branch,sha,subject,request,attempt,state,started,finished,"
 # Shift positive SQLite rowids into the nonpositive range for manual tickets.
 ORDER = f"COALESCE(position,CASE WHEN request IS NULL THEN seq ELSE seq-{2**63 - 1} END)"
 DEFAULT_OPTIONS = {"mode": "inherit", "targets": "", "fail_fast": True}
+
+
+def _validate_snapshot(snapshot, project, sha):
+    if (not isinstance(snapshot, dict) or snapshot.get("schema") != "leanharbor.job/v1"
+            or snapshot.get("project") != project or snapshot.get("sha") != sha
+            or not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha)
+            or not isinstance(snapshot.get("options"), dict)
+            or snapshot["options"].keys() != {"mode", "targets", "strict", "fail_fast", "leanchecker"}
+            or not isinstance(snapshot.get("job_id"), str)
+            or not re.fullmatch("[0-9a-f]{32}", snapshot["job_id"])
+            or not isinstance(snapshot.get("scope_digest"), str)
+            or not re.fullmatch("[0-9a-f]{64}", snapshot["scope_digest"])):
+        raise ValueError("Invalid job snapshot")
+
+
+def _store_snapshot(db, snapshot):
+    # Keep potentially large proof inputs out of queue/history reads. This digest
+    # detects damaged records, not independent authentication of a database.
+    payload = zlib.compress(json.dumps(snapshot, allow_nan=False, separators=(",", ":")).encode())
+    db.execute("INSERT INTO job_snapshots(job_id,scope_digest,checksum,payload) VALUES(?,?,?,?)",
+               (snapshot["job_id"], snapshot["scope_digest"], hashlib.sha256(payload).digest(), payload))
+
+
+def _load_snapshot(db, record):
+    if record["job_id"] is None:
+        return None  # A legacy job has no known admission policy.
+    row = db.execute("SELECT scope_digest,checksum,payload FROM job_snapshots WHERE job_id=?",
+                     (record["job_id"],)).fetchone()
+    if (not row or not isinstance(row["payload"], bytes)
+            or hashlib.sha256(row["payload"]).digest() != row["checksum"]):
+        raise ValueError("Missing or damaged job snapshot")
+    try:
+        snapshot = json.loads(zlib.decompress(row["payload"]))
+    except (ValueError, RecursionError, zlib.error) as exc:
+        raise ValueError("Unreadable job snapshot") from exc
+    _validate_snapshot(snapshot, record["project"], record["sha"])
+    if snapshot["job_id"] != record["job_id"] or snapshot["scope_digest"] != row["scope_digest"]:
+        raise ValueError("Inconsistent job snapshot")
+    return snapshot
 
 
 def merge_diagnostics(text, first_error=None, work_root=None):
@@ -101,20 +147,29 @@ class Journal:
         conn = sqlite3.connect(self.path, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 7:
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 8:
                 # Web, sync and verify may start simultaneously. Serialize DDL and
                 # inspect columns inside the lock, including restored v1 journals.
                 conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
                 for table, additions in (
                     ("jobs", {"options": "TEXT", "position": "INTEGER",
-                              "cancel_requested": "INTEGER NOT NULL DEFAULT 0"}),
-                    ("runs", {"execution": "TEXT", "options": "TEXT", "failure": "TEXT", "log_truncated": "INTEGER DEFAULT 0"}),
+                              "cancel_requested": "INTEGER NOT NULL DEFAULT 0",
+                              "job_id": "TEXT", "retry_from": "TEXT"}),
+                    ("runs", {"execution": "TEXT", "options": "TEXT", "failure": "TEXT",
+                              "log_truncated": "INTEGER DEFAULT 0", "job_id": "TEXT", "retry_from": "TEXT"}),
                 ):
                     columns = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
                     for name, spec in additions.items():
                         if name not in columns:
                             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {spec}")
-                conn.execute("PRAGMA user_version=7")
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS by_job_id ON jobs(job_id) WHERE job_id IS NOT NULL")
+                conn.execute("CREATE INDEX IF NOT EXISTS by_run_job ON runs(job_id) WHERE job_id IS NOT NULL")
+                # A refused request or superseded queue entry has no run for history cleanup.
+                conn.execute("""CREATE TRIGGER IF NOT EXISTS release_unused_job AFTER UPDATE OF state ON jobs
+                                WHEN NEW.job_id IS NOT NULL AND NEW.attempt=0
+                                     AND NEW.state IN ('CANCELLED','ERROR')
+                                BEGIN DELETE FROM job_snapshots WHERE job_id=NEW.job_id; END""")
+                conn.execute("PRAGMA user_version=8")
                 conn.commit()
             if write:
                 conn.execute("BEGIN IMMEDIATE")
@@ -127,11 +182,21 @@ class Journal:
         with self.db() as db:
             return db.execute("SELECT sha,generation FROM tips WHERE project=?", (project,)).fetchone()
 
-    def enqueue(self, project, sha, options=None):
+    def enqueue(self, project, sha, options=None, *, snapshot=None, retry_from=None):
         ticket = secrets.token_hex(16)
         with self.db(True) as db:
-            db.execute("INSERT INTO jobs(project,sha,state,request,options) VALUES(?,?,'REQUESTED',?,?)",
-                       (project, sha, ticket, json.dumps(options or {})))
+            if retry_from is not None and (not isinstance(retry_from, str) or not db.execute(
+                    "SELECT 1 FROM runs WHERE id=? AND project=? AND sha=? AND finished IS NOT NULL",
+                    (retry_from, project, sha)).fetchone()):
+                raise ValueError("Select a completed run for this project and commit")
+            job_id = None
+            if snapshot is not None:
+                _validate_snapshot(snapshot, project, sha)
+                _store_snapshot(db, snapshot)
+                job_id, options = snapshot["job_id"], snapshot["options"]
+            db.execute("""INSERT INTO jobs(project,sha,state,request,options,job_id,retry_from)
+                          VALUES(?,?,'REQUESTED',?,?,?,?)""",
+                       (project, sha, ticket, json.dumps(options or {}), job_id, retry_from))
         return {"request": ticket, "sha": sha}
 
     def ticket(self, ticket, *, resolve_run=False):
@@ -156,7 +221,9 @@ class Journal:
 
     def requested(self, project):
         with self.db() as db:
-            return db.execute("SELECT seq,sha,options FROM jobs WHERE project=? AND state='REQUESTED' ORDER BY seq",
+            return db.execute("""SELECT seq,sha,options,scope_digest FROM jobs
+                                 LEFT JOIN job_snapshots USING(job_id)
+                                 WHERE project=? AND state='REQUESTED' ORDER BY seq""",
                               (project,)).fetchall()
 
     def reject(self, ids, error):
@@ -171,15 +238,24 @@ class Journal:
                           WHERE project=? AND request IS NOT NULL AND state IN ('REQUESTED','QUEUED')""",
                        (project,))
 
-    def publish(self, project, sha, generation, commits, requests, policy="all"):
+    def publish(self, project, sha, generation, commits, requests, policy="all", *, snapshot=None):
         """Advance the observed ref and publish all jobs together, after Git pins them."""
         if policy not in ("all", "latest", "hybrid", "manual"):
             raise ValueError("Unknown queue policy")
         with self.db(True) as db:
             db.execute("INSERT OR REPLACE INTO tips VALUES(?,?,?)", (project, sha, generation))
-            db.executemany("""UPDATE jobs SET subject=?,state='QUEUED'
-                              WHERE seq=? AND project=? AND state='REQUESTED'""",
-                           [(subject, seq, project) for subject, seq in requests])
+            # Resolve equivalence in this transaction. A request cancelled while
+            # Git was fetching can no longer stand in for the automatic check.
+            accepted = set()
+            for subject, seq in requests:
+                changed = db.execute("""UPDATE jobs SET subject=?,state='QUEUED'
+                                        WHERE seq=? AND project=? AND state='REQUESTED'""",
+                                     (subject, seq, project)).rowcount
+                if changed and snapshot is not None:
+                    row = db.execute("""SELECT sha,scope_digest FROM jobs
+                                        JOIN job_snapshots USING(job_id) WHERE seq=?""", (seq,)).fetchone()
+                    if row:
+                        accepted.add((row["sha"], row["scope_digest"]))
             if policy == "manual":
                 db.execute("""UPDATE jobs SET state='CANCELLED',error='Manual queue policy'
                               WHERE project=? AND state='QUEUED' AND request IS NULL""", (project,))
@@ -188,22 +264,35 @@ class Journal:
                 db.execute("""UPDATE jobs SET state='CANCELLED',error='Superseded by new tip'
                               WHERE project=? AND state='QUEUED' AND request IS NULL AND sha<>?""",
                            (project, sha))
-                # Repeated syncs (including a changed configuration generation)
-                # must not enqueue the same pending branch tip twice.
-                existing = db.execute("""SELECT 1 FROM jobs WHERE project=? AND state='QUEUED'
-                                         AND request IS NULL AND sha=? LIMIT 1""", (project, sha)).fetchone()
-                commits = [] if existing else [(c, title) for c, title in commits if c == sha][:1]
-            db.executemany("INSERT INTO jobs(project,sha,subject,state) VALUES(?,?,?,'QUEUED')",
-                           [(project, commit, subject) for commit, subject in commits])
-            # Only automatic jobs carry policy overrides. Re-evaluate them even
-            # when the branch policy changed without a new commit.
+                commits = [(c, title) for c, title in commits if c == sha][:1]
+            for commit, subject in commits:
+                options = {"mode": "quick"} if policy == "hybrid" and commit != sha else {}
+                job_id = scope = None
+                if snapshot is not None:
+                    frozen = snapshot(commit, options)
+                    _validate_snapshot(frozen, project, commit)
+                    job_id, scope, options = frozen["job_id"], frozen["scope_digest"], frozen["options"]
+                    if (commit, scope) in accepted:
+                        continue
+                # Repeated syncs can coalesce only jobs with the same policy and scope.
+                if policy == "latest" and db.execute("""
+                        SELECT 1 FROM jobs LEFT JOIN job_snapshots USING(job_id)
+                        WHERE project=? AND state='QUEUED' AND request IS NULL
+                        AND sha=? AND scope_digest IS ? LIMIT 1""", (project, commit, scope)).fetchone():
+                    continue
+                if snapshot is not None:
+                    _store_snapshot(db, frozen)
+                db.execute("""INSERT INTO jobs(project,sha,subject,state,options,job_id)
+                              VALUES(?,?,?,'QUEUED',?,?)""",
+                           (project, commit, subject, json.dumps(options), job_id))
+            # Preserve pre-upgrade scheduling semantics only for legacy rows.
             db.execute("""UPDATE jobs SET options=CASE WHEN sha=? THEN NULL ELSE ? END
-                          WHERE project=? AND state='QUEUED' AND request IS NULL""",
+                          WHERE project=? AND state='QUEUED' AND request IS NULL AND job_id IS NULL""",
                        (sha, json.dumps({"mode": "quick"}) if policy == "hybrid" else None, project))
 
     def queue(self, project):
         with self.db() as db:
-            rows = db.execute(f"""SELECT seq,sha,subject,state,request,run_id,cancel_requested,
+            rows = db.execute(f"""SELECT seq,sha,subject,state,request,run_id,job_id,cancel_requested,
                               CASE WHEN state='RUNNING' THEN (SELECT options FROM runs WHERE id=jobs.run_id)
                                    ELSE options END AS options
                               FROM jobs WHERE project=? AND state IN ('REQUESTED','QUEUED','RUNNING')
@@ -298,24 +387,46 @@ class Journal:
                           WHEN request IS NULL THEN 'QUEUED'
                           ELSE 'INTERRUPTED' END WHERE state='RUNNING'""")
 
+    @staticmethod
+    def _next_job(db, worker, tip):
+        manual = getattr(worker, "queue_policy", "all") == "manual"
+        job = db.execute(f"""SELECT * FROM jobs WHERE project=? AND state='QUEUED'
+                             AND (NOT ? OR request IS NOT NULL)
+                             ORDER BY {ORDER} LIMIT 1""", (worker.ident, manual)).fetchone()
+        if job or manual:
+            return job
+        # Only retry the newest failed automatic check while it is still the branch tip.
+        job = db.execute("""SELECT * FROM jobs WHERE project=? AND sha=?
+                            ORDER BY seq DESC LIMIT 1""", (worker.ident, tip)).fetchone()
+        if (not job or job["request"] or job["state"] != "FAIL" or job["attempt"] >= 3
+                or job["due"] < 0 or job["due"] > time.time()):
+            return None
+        return job
+
     def claim(self, worker, tip):
         with self.db(True) as db:
-            manual = getattr(worker, "queue_policy", "all") == "manual"
-            job = db.execute(f"""SELECT * FROM jobs WHERE project=? AND state='QUEUED'
-                                 AND (NOT ? OR request IS NOT NULL)
-                                 ORDER BY {ORDER} LIMIT 1""", (worker.ident, manual)).fetchone()
-            if not job and manual:
-                return None
-            if not job:
-                # Only retry the newest failed automatic check while it is still the branch tip.
-                job = db.execute("""SELECT * FROM jobs WHERE project=? AND sha=?
-                                    ORDER BY seq DESC LIMIT 1""", (worker.ident, tip)).fetchone()
-                if (not job or job["request"] or job["state"] != "FAIL" or job["attempt"] >= 3
-                        or job["due"] < 0 or job["due"] > time.time()):
+            while True:
+                job = self._next_job(db, worker, tip)
+                if not job:
                     return None
-            options = json.loads(job["options"] or "{}")
-            worker.job_options = (worker.resolve_options(options) if hasattr(worker, "resolve_options")
-                                  else DEFAULT_OPTIONS | options)
+                try:
+                    worker.job_snapshot = _load_snapshot(db, job)
+                    if worker.job_snapshot is None:
+                        options = json.loads(job["options"] or "{}")
+                        worker.job_options = (worker.resolve_options(options) if hasattr(worker, "resolve_options")
+                                              else DEFAULT_OPTIONS | options)
+                    else:
+                        worker.job_options = worker.job_snapshot["options"].copy()
+                    if hasattr(worker, "apply_job_snapshot"):
+                        worker.apply_job_snapshot(worker.job_snapshot)
+                    break
+                except ValueError:
+                    # Never downgrade a damaged snapshot to current branch defaults,
+                    # or copy a private input from an exception into a ticket error.
+                    worker.job_snapshot = None
+                    db.execute("UPDATE jobs SET state='ERROR',error='Invalid job inputs' WHERE seq=?",
+                               (job["seq"],))
+            worker.retry_from = job["run_id"] or job["retry_from"]
             worker.recovered_from = None
             if job["run_id"] and db.execute(
                     "SELECT 1 FROM runs WHERE id=? AND state='INTERRUPTED'", (job["run_id"],)).fetchone():
@@ -324,11 +435,19 @@ class Journal:
             db.execute("""UPDATE jobs SET state='RUNNING',attempt=attempt+1,run_id=? WHERE seq=?""",
                        (run_id, job["seq"]))
             db.execute("""INSERT INTO runs(id,project,repo,branch,sha,subject,request,attempt,
-                          state,started,stage,options) VALUES(?,?,?,?,?,?,?,?,'RUNNING',?,'checkout',?)""",
+                          state,started,stage,options,job_id,retry_from)
+                          VALUES(?,?,?,?,?,?,?,?,'RUNNING',?,'checkout',?,?,?)""",
                        (run_id, worker.ident, worker.repo, worker.branch, job["sha"], job["subject"],
-                        job["request"], job["attempt"] + 1, int(time.time()), json.dumps(worker.job_options)))
+                        job["request"], job["attempt"] + 1, int(time.time()), json.dumps(worker.job_options),
+                        job["job_id"], worker.retry_from))
             db.execute("INSERT INTO run_limits VALUES(?,?)", (run_id, json.dumps(worker.limits)))
             return run_id, job["sha"], job["attempt"] + 1
+
+    def job_snapshot(self, run_id):
+        """Private inputs for local review only. Never serialize these into a report."""
+        with self.db() as db:
+            run = db.execute("SELECT job_id,project,sha FROM runs WHERE id=?", (run_id,)).fetchone()
+            return _load_snapshot(db, run) if run else None
 
     def save_evidence(self, run_id, info):
         payload = zlib.compress(json.dumps(info).encode())
@@ -423,8 +542,8 @@ class Journal:
         # Confirmation takes the write lock before collecting IDs. The same
         # selection backs all statements, including histories larger than one page.
         with self.db(write=token is not None) as db:
-            db.execute("CREATE TEMP TABLE selection (id TEXT PRIMARY KEY) WITHOUT ROWID")
-            db.execute("INSERT INTO selection SELECT id FROM runs" + where, values)
+            db.execute("CREATE TEMP TABLE selection (id TEXT PRIMARY KEY, job_id TEXT) WITHOUT ROWID")
+            db.execute("INSERT INTO selection SELECT id,job_id FROM runs" + where, values)
             count = 0
             for row in db.execute("SELECT id FROM selection ORDER BY id"):
                 digest.update(b"\0" + row["id"].encode())
@@ -440,6 +559,19 @@ class Journal:
             db.execute("DELETE FROM evidence WHERE run_id IN (SELECT id FROM selection)")
             db.execute("DELETE FROM shares WHERE run_id IN (SELECT id FROM selection)")
             db.execute("DELETE FROM runs WHERE id IN (SELECT id FROM selection)")
+            # One snapshot serves every attempt. A restart or a pending automatic
+            # retry may still need it even after the final visible run is cleared.
+            # Leave the job ID intact so a missing payload can never mean legacy.
+            db.execute("""DELETE FROM job_snapshots
+                          WHERE job_id IN (SELECT job_id FROM selection WHERE job_id IS NOT NULL)
+                            AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.job_id=job_snapshots.job_id)
+                            AND EXISTS (
+                                SELECT 1 FROM jobs AS j WHERE j.job_id=job_snapshots.job_id
+                                AND j.state IN ('PASS','FAIL','INTERRUPTED','CANCELLED','ERROR')
+                                AND NOT (j.state='FAIL' AND j.request IS NULL AND j.attempt<3 AND j.due>=0
+                                         AND NOT EXISTS (SELECT 1 FROM jobs AS newer
+                                             WHERE newer.project=j.project AND newer.sha=j.sha AND newer.seq>j.seq))
+                            )""")
             return {"deleted": count}
 
     def history(self, params):
@@ -496,10 +628,21 @@ class Journal:
 
     def detail(self, run_id):
         with self.db() as db:
-            row = db.execute("SELECT " + FIELDS + ",log,audit,diagnostics FROM runs WHERE id=?",
-                             (run_id,)).fetchone()
+            row = db.execute("SELECT " + FIELDS + """,project,log,audit,diagnostics,job_id,retry_from,scope_digest
+                             FROM runs LEFT JOIN job_snapshots USING(job_id) WHERE id=?""", (run_id,)).fetchone()
             if not row:
                 return None
+            detail = timed(row, detail=True)
+            detail.pop("project")
+            # Job input is authoritative. Never obtain scope from a mutable progress file.
+            try:
+                job = _load_snapshot(db, row)
+                bound = verification_records.admission(job)
+                if bound and (job["options"] != detail["options"] or job.get("repo") != detail["repo"]
+                              or job.get("branch") != detail["branch"]):
+                    bound = None
+            except ValueError:
+                bound = None  # Keep the old run readable without inventing missing evidence.
             limits = db.execute("SELECT settings FROM run_limits WHERE run_id=?", (run_id,)).fetchone()
             deps = db.execute("SELECT snapshot FROM run_dependencies WHERE run_id=?", (run_id,)).fetchone()
             log = zlib.decompress(row["log"]).decode() if row["log"] else ""
@@ -507,7 +650,7 @@ class Journal:
             # Older releases stored just the header. Reconstruct only from retained output.
             if items and "context" not in items[0] and log:
                 items = diagnostics(log) or items
-            return timed(row, detail=True) | dict(
+            return detail | dict(admission=bound,
                 dependencies_info=json.loads(deps[0]) if deps else None,
                 limits=json.loads(limits[0]) if limits else None,
                 log=log,

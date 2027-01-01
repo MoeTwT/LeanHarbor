@@ -288,6 +288,12 @@ const assert = require('node:assert/strict');
       await p.click('#edit');
       await p.click('#proofSettings > summary');
       assert((await p.innerText('#baselineId')).includes('11111111'));
+      await p.click('#baselineHistory > summary');
+      await p.waitForSelector('#baselineEvents code');
+      assert((await p.innerText('#baselineEvents')).includes('Arithmetic.bound'));
+      assert((await p.innerText('#baselineEvents')).includes('dashboard-admin'));
+      assert(await fits('#baselineEvents'));
+      await p.click('#baselineHistory > summary');
       assert.equal(await p.inputValue('#axiomPolicy'),'main');
       assert.equal(await p.inputValue('#coveragePolicy'),'all');
       const fields=p.locator('#settings [name=repo], #settings [name=branch], #mainTheorems, #protectedDefinitions');
@@ -481,6 +487,15 @@ const assert = require('node:assert/strict');
     assert.equal(planUI.live,planUI.history);
     for(const label of ['构建线程 3 (上限 8)','复检线程 1 (自动)','12.0 GiB','7.0 GiB','65530','本地编译审计器','CPU 配额限制','可用内存限制','可用内存偏低']) assert(planUI.live.includes(label));
     assert(!planUI.live.includes('<script>')&&!planUI.legacy.includes('资源分配'));
+    const frozen=await p.evaluate(()=>{
+      const box=document.createElement('details');
+      box.innerHTML='<summary></summary><div></div>';
+      renderExecution(box,{id:'scope',admission:{job_id:'a'.repeat(32),scope_digest:'b'.repeat(64),
+        scope:{baseline_revision:'c'.repeat(64)},limits:{lean_num_threads:6}},limits:{lean_num_threads:1},
+        execution:{resource_plan:{tightened:['lean_num_threads']}}});
+      return box.textContent;
+    });
+    assert(frozen.includes('入队基准') && frozen.includes('cccccccc') && frozen.includes('6 → 1'));
     assert(!planUI.threshold[0]&&planUI.threshold[1]&&!planUI.threshold[2]);
     await p.click('#aboutNav');
     const specFile=p.waitForEvent('download');

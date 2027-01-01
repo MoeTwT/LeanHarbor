@@ -25,6 +25,9 @@ x-source: &source
   MATHLIB_CACHE: "${MATHLIB_CACHE:-auto}"
   TARGETS: "${TARGETS:-}"
   TIMEOUT_SECONDS: "${TIMEOUT_SECONDS:-7200}"
+  LEANCHECKER: "${LEANCHECKER:-auto}"
+  LEAN_NUM_THREADS: "${LEAN_NUM_THREADS:-2}"
+  LEANHARBOR_IMAGE_DIGEST: "${LEANHARBOR_IMAGE_DIGEST:-}"
 
 services:
   web:
@@ -64,10 +67,7 @@ services:
     depends_on: [sync]
     environment:
       <<: *source
-      LEANCHECKER: "${LEANCHECKER:-auto}"
-      LEAN_NUM_THREADS: "${LEAN_NUM_THREADS:-2}"
       AUDIT_BATCH_SIZE: "${AUDIT_BATCH_SIZE:-auto}"
-      LEANHARBOR_IMAGE_DIGEST: "${LEANHARBOR_IMAGE_DIGEST:-}"
     volumes:
       - mirror:/mirror:ro
       - work:/data

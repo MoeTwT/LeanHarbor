@@ -10,6 +10,8 @@ Start with **M1.1**. Storage, security, Lean inspection and dependency tooling c
 
 ## M1 · Records and policy snapshots
 
+Implementation in progress · [M1 records and verification](M1.md). The boxes remain open until review and acceptance.
+
 - [ ] **M1.1**<a id="m1-1"></a> · Backend · Requires none
   - Define job, scope, outcome and target evidence records. Keep old run state semantics.
   - Schema examples cover PASS, unknown, partial results and an unbounded original.

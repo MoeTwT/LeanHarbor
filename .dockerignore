@@ -32,3 +32,6 @@ docs/*
 !lake_sources.py
 !resources.py
 !warning_policy.py
+!baseline_revisions.py
+!intake.py
+!verification_records.py

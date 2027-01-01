@@ -64,7 +64,7 @@ def parameters(name, query):
     return params
 
 
-def _unique(pairs):
+def unique_fields(pairs):
     result = dict(pairs)
     if len(pairs) != len(result):
         raise ValueError("Duplicate JSON field")
@@ -73,7 +73,7 @@ def _unique(pairs):
 
 def verification(body):
     try:
-        data = json.loads(body.decode("utf-8"), object_pairs_hook=_unique)
+        data = json.loads(body.decode("utf-8"), object_pairs_hook=unique_fields)
     except (UnicodeError, json.JSONDecodeError, RecursionError):
         raise ValueError("Expected UTF-8 JSON") from None
     required = {"repo", "branch", "sha"}

@@ -1,5 +1,12 @@
 # LeanHarbor milestones
 
+## Unreleased · 1.2.0 M1
+
+- Keep reviewed explicit locks in the registry archive. Review and replace a lock without unlocking first. Retain its activation history across run cleanup.
+- Freeze the selected commit, checks, targets, baseline and tool requirements before acknowledging a new job. Display the original scope and any tighter limits on the attempt. Keep older runs and pending work identifiable.
+- Accept unfamiliar material only through a bounded, data-only preview. Require a dashboard session for administration, even when a request also carries machine credentials.
+- Journal schema 8 requires a coordinated service upgrade. Back up all volumes together before testing. See the [M1 notes](docs/releases/1.2.0/M1.md) for limits and the test procedure.
+
 ## LeanHarbor 1.1.4
 
 - Fix false alarms in live and historical logs. Successful Lake builds such as `Cache.Warning:c.o`, the `fast fail` setting and zero failure counts no longer trigger the errors filter.

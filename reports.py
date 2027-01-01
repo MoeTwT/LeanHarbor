@@ -9,6 +9,7 @@ import shlex
 from audit import _roots
 import checks
 import proof_policy
+import verification_records
 
 
 _STATES = ("PASS", "FAIL", "CANCELLED", "INTERRUPTED")
@@ -179,7 +180,9 @@ def _private(run):
     return dict(run=_pick(run, ("id", "repo", "branch", "sha", "started", "finished", "duration_ms", "stage")),
                 options=_pick(options, ("mode", "targets", "strict", "fail_fast", "leanchecker")),
                 limits=_pick(run.get("limits") or {}, _LIMITS),
-                provenance=_pick(execution, ("resumed_from", "replay_from", "recovered_from", "checkpoint_mode")),
+                provenance=_pick(execution, ("resumed_from", "replay_from", "recovered_from", "checkpoint_mode"))
+                           | _pick(run, ("retry_from", "admission")),
+                verification=_safe(verification_records.result(run)),
                 warnings=_pick(audit.get("warnings") or {}, ("policy", "project", "dependency", "unknown", "blocking")),
                 environment=env, statements=watched, modules=_safe(audit.get("modules")),
                 axioms=_pick(audit, ("axioms", "declared_axioms")),

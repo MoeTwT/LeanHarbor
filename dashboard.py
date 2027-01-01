@@ -18,10 +18,12 @@ from urllib.parse import urlsplit, parse_qs
 
 import api_v1
 import audit
+import baseline_revisions
 import work_cache
 import checks
 import credentials
 import failure
+import intake
 import proof_guard
 import proof_diff
 import scheduling
@@ -29,6 +31,7 @@ import sharing
 import reports
 import theorem_browser
 import versions
+import verification_records
 from harbor import parse_targets, validate_commit_target, record, valid_duration, LIMIT_RANGES, MIRROR_ROOT, REGISTRY, from_project, projects, read, update_pending
 from journal import Journal, merge_diagnostics, source_links
 from lean_diagnostics import diagnostics, github_source_url
@@ -49,13 +52,17 @@ def run_defaults():
 
 
 def normalize(data):
+    # The existing branch editor is the administrator's trusted registry.
+    # Never discard a supplied intake classification during normalization.
+    intake.require_trusted_project(data)
+
     def field(name, fallback="", limit=160):
         value = data.get(name, fallback)
         if not isinstance(value, str) or len(value) > limit or any(ord(c) < 32 for c in value):
             raise ValueError("字段无效或过长")
         return value.strip()
 
-    project = dict(repo=field("repo"), branch=field("branch", "main"),
+    project = dict(repo=field("repo"), branch=field("branch", "main"), trust="trusted",
                    version_policy=field("version_policy", "pinned"),
                    warning_policy=field("warning_policy", "project", 8),
                    checkpoint_mode=field("checkpoint_mode", "off", 8),
@@ -85,12 +92,15 @@ def normalize(data):
 
 
 def save(entries):
-    tmp = REGISTRY.with_suffix(".tmp")
-    tmp.write_text(json.dumps(entries, ensure_ascii=False, indent=2))
-    tmp.replace(REGISTRY)
+    baseline_revisions.save_registry(REGISTRY, entries)
 
 
 def update(action, data):
+    with baseline_revisions.registry_lock(REGISTRY):
+        return _update(action, data)
+
+
+def _update(action, data):
     entries = projects(REGISTRY)
     old_key = ""
     if action == "add":
@@ -100,6 +110,8 @@ def update(action, data):
         entry = next((p for p in entries if p["id"] == data.get("id")), None)
         if not entry:
             raise ValueError("仓库已移除，请刷新页面")
+        if action != "remove":
+            intake.require_trusted_project(entry)
         previous_id = entry["id"]
         previous_repo = entry["repo"]
         old_key = entry.get("_credential", "")
@@ -124,11 +136,13 @@ def update(action, data):
             if (not data.get("github_token") and not data.get("clear_token")
                     and all(updated[k] == entry.get(k, data.get(k)) for k in updated
                             if k not in LIMIT_RANGES and k not in scheduling.DEFAULTS
-                            and k not in ("request", "paused", "version_policy", "queue_policy",
+                            and k not in ("request", "paused", "trust", "version_policy", "queue_policy",
                                           "fail_fast", "verify_mode", "checkpoint_mode"))):
                 updated["request"] = entry.get("request", "")
             entry.update(updated, paused=entry["paused"])
         elif action == "run":
+            if data.keys() - {"id", "sha", "mode", "targets", "fail_fast", "retry_from"}:
+                raise ValueError("Invalid run fields")
             if entry.get("paused"):
                 raise ValueError("Branch is paused")
             worker = from_project(entry)
@@ -137,8 +151,11 @@ def update(action, data):
             if tip:
                 if "sha" in data and data["sha"] != tip["sha"]:
                     raise ValueError("Branch changed. Refresh and select the commit again.")
-                return {"id": worker.ident} | worker.journal.enqueue(worker.ident, tip["sha"], options)
-            if options or "sha" in data or worker.queue_policy == "manual":
+                baseline_revisions.read(entry, REGISTRY)
+                snapshot = worker.freeze_job(tip["sha"], options, origin="dashboard")
+                return {"id": worker.ident} | worker.journal.enqueue(
+                    worker.ident, tip["sha"], snapshot=snapshot, retry_from=data.get("retry_from"))
+            if options or "sha" in data or "retry_from" in data or worker.queue_policy == "manual":
                 raise ValueError("Wait for the first branch sync")
             # Compatibility with older dashboards before the first successful sync.
             entry["request"] = secrets.token_hex(10)
@@ -164,6 +181,8 @@ def update(action, data):
                 entry["_credential"] = new_key
                 entry["no_legacy"] = True
         save(entries)
+    except baseline_revisions.RegistryPublishedError:
+        raise
     except BaseException:
         # An unsaved replacement must never destroy the active credential.
         credentials.discard(new_key)
@@ -175,22 +194,22 @@ def update(action, data):
     return {"id": entry["id"]}
 
 
-def change_baseline(data):
-    entries = projects(REGISTRY)
-    entry = next((e for e in entries if e.get("id") == data.get("id")), None)
-    run_id = data.get("run_id")
-    if (not entry or set(data) != {"id", "action", "run_id"} or not isinstance(run_id, str)
-            or not re.fullmatch("[a-f0-9]{32}", run_id)):
+def baseline_project(entries, project_id):
+    entry = next((e for e in entries if e.get("id") == project_id), None)
+    if not entry or not project_id:
         raise ValueError("Invalid baseline request")
-    old = entry.get("proof_baseline")
-    if data["action"] == "lock" and not old:
-        entry["proof_baseline"] = proof_guard.pin(entry, Journal().detail(run_id))
-    elif data["action"] == "unlock" and old and old["run_id"] == run_id:
-        del entry["proof_baseline"]
-    else:
-        raise ValueError("Baseline changed. Refresh and try again.")
-    save(entries)
-    return {"id": entry["id"], "proof_baseline": proof_guard.metadata(entry.get("proof_baseline"))}
+    intake.require_trusted_project(entry)
+    return entry
+
+
+def change_baseline(data):
+    with baseline_revisions.registry_lock(REGISTRY):
+        entries = projects(REGISTRY)
+        entry = baseline_project(entries, data.get("id"))
+        active = baseline_revisions.prepare(REGISTRY, entry, data, Journal())
+        save(entries)
+        return dict(id=entry["id"], proof_baseline=proof_guard.metadata(active),
+                    baseline_parent=baseline_revisions.parent(entry, active))
 
 
 def log_tail(path, limit=MAX_LOG):
@@ -229,6 +248,8 @@ def metrics():
 
 def queue_worker(project_id):
     for entry in projects(REGISTRY):
+        if not intake.trusted_project(entry):
+            continue
         worker = from_project(entry)
         if worker.ident == project_id:
             return worker
@@ -239,7 +260,7 @@ def queue_status(project_id):
     worker = queue_worker(project_id)
     jobs = worker.journal.queue(worker.ident)
     for job in jobs:
-        if job["state"] != "RUNNING":
+        if job["state"] != "RUNNING" and not job.get("job_id"):
             job["options"] = worker.resolve_options(job.get("options"))
     return {"jobs": jobs}
 
@@ -274,12 +295,17 @@ def verify_request(data):
     sha = data.get("sha")
     if not isinstance(sha, str) or not re.fullmatch("[a-fA-F0-9]{40}", sha):
         raise ValueError("A full 40-character commit SHA is required")
-    for entry in projects(REGISTRY):
-        if entry["repo"] == data.get("repo") and entry["branch"] == data.get("branch"):
-            if entry.get("paused"):
-                raise ValueError("Branch is paused")
-            worker = from_project(entry)
-            return worker.journal.enqueue(worker.ident, sha.lower(), request_options(worker, data, sha))
+    if data.keys() - {"repo", "branch", "sha", "mode", "targets", "fail_fast"}:
+        raise ValueError("Invalid verification fields")
+    with baseline_revisions.registry_lock(REGISTRY, exclusive=False):
+        for entry in projects(REGISTRY):
+            if entry.get("repo") == data.get("repo") and entry.get("branch") == data.get("branch"):
+                if entry.get("paused"):
+                    raise ValueError("Branch is paused")
+                worker = from_project(entry)
+                baseline_revisions.read(entry, REGISTRY)
+                snapshot = worker.freeze_job(sha.lower(), request_options(worker, data, sha), origin="api")
+                return worker.journal.enqueue(worker.ident, sha.lower(), snapshot=snapshot)
     raise ValueError("Add this trusted repository and branch in the dashboard first")
 
 
@@ -393,6 +419,8 @@ def report(run_id):
                     result["audit_progress"] = live.get("audit_progress")
                     result["replay_status"] = live.get("replay_status")
                     live_memory(result, verifier_memory())
+    if result:
+        result["verification"] = verification_records.result(result)
     return result
 
 
@@ -447,6 +475,8 @@ def dashboard(selected):
     selected_log, clipped = "", False
     memory = verifier_memory()
     for project in projects(REGISTRY):
+        if not intake.trusted_project(project):
+            continue
         worker = from_project(project)
         result = worker.status()
         live_memory(result["result"], memory)
@@ -463,7 +493,13 @@ def dashboard(selected):
                     and type(wait.get("timestamp")) is int and 0 <= time.time() - wait["timestamp"] <= 9
                     and isinstance(wait.get("decision"), dict)):
                 row["schedule"] = wait["decision"]
-        row["proof_baseline"] = proof_guard.metadata(project.get("proof_baseline"))
+        row.pop("_baseline_history", None)
+        active = project.get("proof_baseline")
+        if active and "revision_id" not in active:
+            active = baseline_revisions.read(project)
+        row["proof_baseline"] = proof_guard.metadata(active)
+        row["baseline_parent"] = baseline_revisions.parent(project, active)
+        row["baseline_protection"] = active["protection"] if active else None
         row["verifier_memory"] = memory
         row.setdefault("leanchecker", "inherit")
         row["has_token"] = bool(row.pop("_credential", ""))
@@ -596,6 +632,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, api_v1.SPEC.read_bytes(), filename="leanharbor-v1.json")
         if path == "/api/state":
             result = dashboard(params.get("id", ""))
+        elif path == "/api/baseline":
+            if self.headers.get_all("Authorization") or not self.authenticated():
+                return self.respond(403, {"error": "Dashboard session required"})
+            entry = baseline_project(projects(REGISTRY), params.get("id"))
+            result = baseline_revisions.history(REGISTRY, entry, params.get("revision"))
         elif path == "/api/queue":
             result = queue_status(params.get("id"))
         elif path.startswith("/api/export/"):
@@ -642,8 +683,6 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(200, {}, cookie="lh_session=" + token)
 
     def history_cleanup(self, data):
-        if self.bearer():
-            return self.respond(403, {"error": "Use a dashboard session without an API token"})
         confirm = self.path == "/api/history/clear"
         fields = {"filters", "token"} if confirm else {"filters"}
         if data.keys() != fields or (confirm and (not isinstance(data["token"], str)
@@ -714,15 +753,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.versioned:
             return self.machine(urlsplit(self.path))
-        api = self.bearer() and self.path == "/api/verify"
+        api = (self.path == "/api/verify" and len(self.headers.get_all("Authorization", [])) == 1
+               and self.bearer())
         if self.headers.get_content_type() != "application/json" or (
-                not api and self.headers.get("X-LeanHarbor") != "1"):
-            return self.respond(403, {"error": "Use a valid API token for verification"})
+                not api and self.headers.get_all("X-LeanHarbor") != ["1"]):
+            return self.respond(403, {"error": "Expected a JSON request with X-LeanHarbor: 1"})
         try:
+            if "Transfer-Encoding" in self.headers or len(self.headers.get_all("Content-Length", [])) != 1:
+                raise ValueError("A single Content-Length is required")
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 65536:
                 return self.respond(413, {})
-            data = json.loads(self.rfile.read(size))
+            body = self.rfile.read(size)
+            if len(body) != size:
+                raise ValueError("Incomplete request")
+            data = json.loads(body.decode("utf-8"), object_pairs_hook=api_v1.unique_fields)
             if not isinstance(data, dict):
                 raise ValueError("请求格式无效")
             with LOCK:
@@ -730,9 +775,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.login(data)
                 if not api and not self.authenticated():
                     return self.respond(401, {"error": "Authentication required"})
+                # Never combine machine credentials with an ambient admin cookie.
+                # This gate also covers future management actions dispatched below.
+                if not api and "Authorization" in self.headers:
+                    return self.respond(403, {"error": "Use a dashboard session without an API token"})
+                if self.path == "/api/intake/preview":
+                    return self.respond(200, intake.preview(data))
                 if self.path == "/api/cache":
-                    if self.headers.get("Authorization"):
-                        return self.respond(403, {"error": "Dashboard session required"})
                     worker = queue_worker(data.get("id"))
                     key = hmac.digest(HISTORY_SECRET, self.session().encode(), "sha256")
                     result = work_cache.dashboard(data, REGISTRY.parent, worker.result.parent, key)
@@ -740,16 +789,12 @@ class Handler(BaseHTTPRequestHandler):
                 if self.path in ("/api/history/preview", "/api/history/clear"):
                     return self.history_cleanup(data)
                 if self.path in ("/api/share", "/api/revoke"):
-                    if self.bearer():
-                        return self.respond(403, {"error": "Dashboard session required"})
                     action = sharing.create if self.path == "/api/share" else sharing.revoke
                     result = action(Journal(), data)
                     if not result:
                         return self.respond(404, {"error": "Record not found"})
                     return self.respond(200, result)
                 if self.path == "/api/baseline":
-                    if self.bearer():
-                        return self.respond(403, {"error": "Use a dashboard session without an API token"})
                     return self.respond(200, change_baseline(data))
                 if self.path == "/api/queue":
                     return self.respond(200, queue_control(data))
@@ -786,6 +831,8 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     if len(PASSWORD) < 12:
         print("Dashboard locked. Set WEB_PASSWORD to at least 12 characters.", flush=True)
-    if (len(PASSWORD) >= 12 or len(API_TOKEN) >= 32) and not REGISTRY.exists():
-        save([normalize(p) for p in projects()])
+    if len(PASSWORD) >= 12 or len(API_TOKEN) >= 32:
+        with baseline_revisions.registry_lock(REGISTRY):
+            if not REGISTRY.exists():
+                save([normalize(p) for p in projects()])
     ThreadingHTTPServer(("0.0.0.0", 8787), Handler).serve_forever()

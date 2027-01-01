@@ -3,7 +3,7 @@
 import argparse
 import codecs
 import copy
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 import errno
 from functools import lru_cache
 import hashlib
@@ -21,6 +21,9 @@ import threading
 import time
 
 import audit
+import baseline_revisions
+import intake
+import verification_records
 import work_cache
 import evidence
 import scheduling
@@ -305,6 +308,7 @@ class Harbor:
         self.proof_settings = proof_guard.settings({})
         self.proof_baseline = None
         self.job_options = self.resolve_options()
+        self.job_snapshot = self.retry_from = self.registry_entry = None
 
     def work_path(self, root, targets):
         # Never mix .olean files for different target sets.
@@ -335,7 +339,56 @@ class Harbor:
         return dict(mode=mode, targets=shlex.join(targets), fail_fast=fast,
                     strict=strict, leanchecker=checker)
 
+    def freeze_job(self, sha, options=None, *, origin="automatic"):
+        resolved = self.resolve_options(options)
+        validate_commit_target(parse_targets(resolved["targets"]), sha)
+        return verification_records.freeze(self, sha, resolved, origin)
+
+    @contextmanager
+    def current_project(self):
+        """Linearize a short admission/claim against registry edits, never hold the lock for Git or Lake."""
+        if self.registry_entry is None:
+            yield True  # A standalone worker configured directly, without the registry.
+            return
+        with baseline_revisions.registry_lock(REGISTRY, exclusive=False):
+            current = next((p for p in projects(REGISTRY) if intake.trusted_project(p)
+                            and (p["repo"], p["branch"]) == (self.repo, self.branch)), None)
+            if not current or current.get("paused") or current != self.registry_entry:
+                yield False
+                return
+            baseline_revisions.read(current, REGISTRY)
+            yield True
+
+    def apply_job_snapshot(self, snapshot):
+        """Called inside claim, before the attempt and its effective limits are persisted."""
+        if snapshot is None:
+            return  # Legacy work stays identifiable by the missing admission record.
+        commands = verification_records.validate(self, snapshot)
+        options = snapshot["options"]
+        validate_commit_target(parse_targets(options["targets"]), snapshot["sha"])
+        # Scheduling, current cgroup and operator limits may reduce resources.
+        # They must never replace the checks or expand a frozen budget.
+        if not hasattr(self, "resource_plan"):
+            # Direct claims during recovery may precede the scheduler's first admission.
+            self._plan_resources()
+        requested = snapshot["limits"]
+        for key in ("timeout_seconds", "replay_timeout_seconds", "lean_num_threads", "replay_threads"):
+            if requested[key] is not None:
+                self.limits[key] = min(requested[key], self.limits[key] or requested[key])
+        self.resource_plan.update(build_threads=self.limits["lean_num_threads"],
+                                  replay_threads=self.limits["replay_threads"])
+        self.resource_plan["tightened"] = [k for k, value in requested.items()
+                                           if value is not None and self.limits[k] is not None
+                                           and self.limits[k] < value]
+        self.timeout = self.limits["timeout_seconds"]
+        self.proof_settings, self.proof_baseline = snapshot["policy"], snapshot["baseline"]
+        self.checks, self.cache = commands, snapshot["mathlib_cache"]
+        self.warning_policy, self.checkpoint_mode = snapshot["warning_policy"], snapshot["checkpoint_mode"]
+
     def sync_once(self):
+        with self.current_project() as current:
+            if not current:
+                return
         requests = self.journal.requested(self.ident)
         errors = []
 
@@ -354,7 +407,8 @@ class Harbor:
                 f"+refs/heads/{self.branch}:refs/heads/latest", cwd=self.mirror, timeout=900, output=diagnostic)
             sha = run("git", "rev-parse", "--verify", "refs/heads/latest",
                       cwd=self.mirror, capture=True)
-            self.publish(sha, requests)
+            if not self.publish(sha, requests):
+                return  # Configuration changed during fetch. Let the next tick resync.
         except Exception as exc:
             message = "".join(errors).strip() or str(exc)
             self.journal.reject([row["seq"] for row in requests], message)
@@ -396,9 +450,6 @@ class Harbor:
             else:
                 rejected.append(ticket["seq"])
         self.journal.reject(rejected, "Commit is not reachable from the configured branch")
-        # A one-off quick/partial request must never replace a branch verification.
-        equivalent = {row["sha"] for row in accepted
-                      if self.resolve_options(json.loads(row["options"] or "{}")) == self.resolve_options()}
         pin_trial = self.queue_policy == "manual" and self.version_policy != "pinned" and bool(commits)
         if self.queue_policy == "manual":
             commits = []
@@ -407,23 +458,24 @@ class Harbor:
         pins = set(commits) | {row["sha"] for row in accepted}
         if pin_trial:
             pins.add(sha)
-        if not pins:
-            # Reconcile queued jobs on policy changes even when the tip is unchanged.
-            self.journal.publish(self.ident, sha, self.request, [], [], policy=self.queue_policy)
-            return
-        # Anchor queued objects across force pushes and Git garbage collection.
-        refs = "".join(f"update refs/leanharbor/{c} {c}\n" for c in pins)
-        sp.run(["git", "update-ref", "--stdin"], input=refs, text=True, check=True,
-               cwd=self.mirror, timeout=180)
+        if pins:
+            # Anchor queued objects across force pushes and Git garbage collection.
+            refs = "".join(f"update refs/leanharbor/{c} {c}\n" for c in pins)
+            sp.run(["git", "update-ref", "--stdin"], input=refs, text=True, check=True,
+                   cwd=self.mirror, timeout=180)
 
         def subject(commit):
             return run("git", "show", "-s", "--format=%s", commit,
                        cwd=self.mirror, capture=True)[:300]
 
-        self.journal.publish(self.ident, sha, self.request,
-                             [(c, subject(c)) for c in commits if c not in equivalent],
-                             [(subject(row["sha"]), row["seq"]) for row in accepted],
-                             policy=self.queue_policy)
+        automatic = [(c, subject(c)) for c in commits]
+        manual = [(subject(row["sha"]), row["seq"]) for row in accepted]
+        with self.current_project() as current:
+            if not current:
+                return False
+            self.journal.publish(self.ident, sha, self.request, automatic, manual,
+                                 policy=self.queue_policy, snapshot=self.freeze_job)
+        return True
 
     def check_cancelled(self, deadline=None):
         if self.run_id and self.journal.cancelled(self.run_id):
@@ -730,6 +782,8 @@ class Harbor:
         # Build first so warning-only failures (in particular sorry) still have
         # current .olean files available for the declaration report.
         check("lake", "build", *targets)
+        if self.execution is not None:
+            self.execution["build_passed"] = True
         # Lake can create a manifest even if the repository did not ship one.
         self.capture_versions(sha)
         if self.upgrade_target:
@@ -936,14 +990,21 @@ class Harbor:
         for key in ("lean_num_threads", "replay_threads"):
             if decision[key] is not None:
                 self.limits[key] = decision[key]
+        self._plan_resources()
+        return decision
+
+    def _plan_resources(self):
         self.resource_plan = resources.plan(self.limits)
         self.limits.update(lean_num_threads=self.resource_plan["build_threads"],
                            replay_threads=self.resource_plan["replay_threads"])
-        return decision
 
     def verify_once(self):
         # Paper checkouts must survive source resolution in journal.finish.
         with ExitStack() as stack:
+            # Do not let the policy of a queued attempt leak into a later attempt or upgrade trial.
+            for key in ("proof_settings", "proof_baseline", "checks", "cache", "warning_policy",
+                        "checkpoint_mode", "timeout"):
+                stack.callback(setattr, self, key, getattr(self, key))
             return self._verify_once(stack)
 
     def _verify_once(self, stack):
@@ -954,7 +1015,10 @@ class Harbor:
         if not decision:
             return False
         self.timing = None
-        job = self.journal.claim(self, source["sha"])
+        with self.current_project() as current:
+            if not current:
+                return False
+            job = self.journal.claim(self, source["sha"])
         if not job:
             return False
         self.run_id, self.last, self.attempts = job
@@ -962,6 +1026,8 @@ class Harbor:
         self._stage_name = None
         mode = "off" if self.job_options["mode"] in ("quick", "paper") else self.checkpoint_mode
         self.execution = dict(checkpoint_mode=mode, recovered_from=self.recovered_from,
+                              job_id=self.job_snapshot["job_id"] if self.job_snapshot else None,
+                              retry_from=self.retry_from,
                               resumed_from=None, replay_from=None, reused=[], checkpoints=[],
                               stage_seconds={}, schedule=decision, resource_plan=self.resource_plan)
         self.audit = self.failure = None
@@ -1023,6 +1089,9 @@ class Harbor:
         """Test one compatible pair on a disposable checkout outside the commit queue."""
         if self.version_policy == "pinned":
             return False
+        with self.current_project() as current:
+            if not current:
+                return False
         source = self.snapshot()
         info = source.get("version_info") or {}
         sha = source["sha"]
@@ -1107,6 +1176,7 @@ def projects(path=REGISTRY):
 
 
 def from_project(project):
+    intake.require_trusted_project(project)
     env = dict(os.environ)
     for key in ("repo", "branch", "targets", "checks", "strict", "mathlib_cache", "poll_seconds", "request", "version_policy",
                 "verify_mode", "queue_policy", "fail_fast", "warning_policy"):
@@ -1127,7 +1197,7 @@ def from_project(project):
     if worker.checkpoint_mode not in ("off", "reuse"):
         raise ValueError("Expected checkpoint_mode off or reuse")
     worker.proof_settings = proof_guard.settings(project)
-    worker.proof_baseline = project.get("proof_baseline")
+    worker.proof_baseline = baseline_revisions.read(project)
     worker.credential_key = project.get("_credential", "")
     worker.no_legacy = project.get("no_legacy", False)
     return worker
@@ -1142,12 +1212,15 @@ class Scheduler:
         self.queue = []
 
     def tick(self, entries):
-        enabled = {p["repo"] + ":" + p["branch"]: p for p in entries if not p.get("paused")}
+        enabled = {p["repo"] + ":" + p["branch"]: p for p in entries
+                   if intake.trusted_project(p) and not p.get("paused")}
         self.queue = [key for key in self.queue if key in enabled]
         self.active = {k: v for k, v in self.active.items() if k in enabled}
         for key, project in enabled.items():
             if key not in self.active or self.active[key][0] != project:
-                self.active[key] = (project, from_project(project), 0)
+                worker = from_project(project)
+                worker.registry_entry = project
+                self.active[key] = (project, worker, 0)
                 if key not in self.queue:
                     self.queue.append(key)
         for _ in range(len(self.queue)):
@@ -1261,7 +1334,7 @@ def serve(role):
     log("Starting", role)
     while True:
         try:
-            entries = projects()
+            entries = [p for p in projects() if intake.trusted_project(p)]
             if role == "verify":
                 try:
                     cache.poll(from_project(entry).ident for entry in entries)
@@ -1284,7 +1357,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.role == "status":
         results = [from_project(p).status() | {"paused": p.get("paused", False)}
-                   for p in projects()]
+                   for p in projects() if intake.trusted_project(p)]
         print(json.dumps(results[0] if len(results) == 1 else results, indent=2))
         raise SystemExit(0 if results and all(s["state"] == "PASS" and not s["paused"]
                                              for s in results) else 1)

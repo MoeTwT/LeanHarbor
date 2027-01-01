@@ -32,23 +32,30 @@ def matches(names, rows):
     expected = {("theorem", name) for name in names["theorems"]}
     expected.update(("definition", name) for name in names["definitions"])
     return (bool(names["theorems"]) and isinstance(rows, list) and len(rows) == len(expected)
-            and all(isinstance(row, dict) and (row.get("kind"), row.get("name")) in expected
+            and all(isinstance(row, dict) and isinstance(row.get("name"), str)
+                    and row.get("kind") in ("theorem", "definition") and (row["kind"], row["name"]) in expected
                     and isinstance(row.get("type"), str) and row["type"]
-                    and re.fullmatch("[a-f0-9]{64}", str(row.get("fingerprint", "")))
+                    and isinstance(row.get("fingerprint"), str)
+                    and re.fullmatch("[a-f0-9]{64}", row["fingerprint"])
                     for row in rows)
             and theorem_lock.compare(names, rows, rows)["ok"])
 
 
 def pin(project, run):
     names = watch(settings(project))
-    audit = (run or {}).get("audit") or {}
-    rows = audit.get("statements")
-    if (not run or run["state"] != "PASS" or run["repo"] != project["repo"]
-            or run["branch"] != project["branch"] or not audit.get("ok")
-            or (run.get("options") or {}).get("mode") == "quick"
-            or not re.fullmatch("[a-f0-9]{40}", run["sha"])
-            or not matches(names, rows)):
+    run = run or {}
+    audit = run.get("audit") or {}
+    options = run.get("options") or {}
+    if (run.get("state") != "PASS" or run.get("repo") != project["repo"]
+            or run.get("branch") != project["branch"]
+            or not isinstance(audit, dict) or audit.get("ok") is not True
+            or audit.get("declarations_complete") is False
+            or not isinstance(options, dict) or options.get("mode") == "quick"
+            or not isinstance(run.get("sha"), str) or not re.fullmatch("[a-f0-9]{40}", run["sha"])
+            or not isinstance(run.get("id"), str) or not re.fullmatch("[a-f0-9]{32}", run["id"])
+            or not matches(names, audit.get("statements"))):
         raise ValueError("Select a passing audit with matching protected names")
+    rows = audit["statements"]
     return dict(sha=run["sha"], run_id=run["id"], statements=rows)
 
 
