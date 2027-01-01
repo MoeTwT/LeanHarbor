@@ -707,6 +707,9 @@ class TestDashboard(unittest.TestCase):
         lookup = "requests/" + ticket["request"]
         self.assertEqual(self.request(lookup)["state"], "QUEUED")
         self.login()
+        self.request("pause", project, code=403)
+        self.assertEqual(self.request(lookup)["state"], "QUEUED")
+        self.token = None
         self.request("pause", project)
         self.assertEqual(self.request(lookup)["state"], "ERROR")
 

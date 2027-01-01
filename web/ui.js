@@ -539,6 +539,22 @@ function renderExecution(box,run) {
   const label=k=>stages.find(([id])=>id===k)?.[1]||(checkProgress(k)?tr('自定义验证 ','Custom checks ')+checkProgress(k):k);
   const info=[];
   if(x.recovered_from) info.push(tr('恢复中断的任务','Recovered run')+source(x.recovered_from));
+  else if(run.retry_from) info.push(tr('重试来源','Retry of')+source(run.retry_from));
+  if(run.admission) {
+    const {job_id,scope_digest,scope,limits}=run.admission;
+    info.push(tr('入队任务','Job')+source(job_id),tr('验证范围','Scope')+source(scope_digest));
+    if(scope.baseline_revision) info.push(tr('入队基准','Baseline at admission')+source(scope.baseline_revision));
+    else info.push(scope.baseline_digest?tr('旧版显式基准','Legacy explicit lock')+source(scope.baseline_digest):
+      tr('入队时未锁定基准','No baseline at admission'));
+    const labels={lean_num_threads:tr('构建线程','Build threads'),replay_threads:tr('复检线程','Replay threads'),
+      timeout_seconds:tr('总时限（秒）','Total timeout (s)'),replay_timeout_seconds:tr('复检时限（秒）','Replay timeout (s)')};
+    for(const key of x.resource_plan?.tightened||[]) {
+      if(Object.hasOwn(labels,key) && Number.isFinite(limits[key]) && Number.isFinite(run.limits?.[key]))
+        info.push(labels[key]+' '+limits[key]+' → '+run.limits[key]);
+    }
+  } else if(run.verification?.missing_evidence?.includes('job_snapshot')) {
+    info.push(tr('入队策略未知','Admission policy unknown'));
+  }
   if(x.schedule?.local_time) info.push(esc(x.schedule.timezone)+' '+esc(x.schedule.local_time)+' · '+
     (x.schedule.period==='day'?tr('白天','Day'):tr('夜间','Night')));
   const keys=[...new Set([...Object.keys(times),...reused,...saved])];
@@ -830,7 +846,9 @@ function showProofSettings(event) {
     $('settings').elements[field].readOnly=pinned;
   $('quickNotice').hidden=$('verifyMode').value!=='quick';
   $('baselineLine').hidden=!pinned;
-  $('baselineId').textContent=pinned?tr('基准已锁定 · ','Baseline locked · ')+short(editorBaseline.sha):'';
+  const lockLabel=editorBaseline?.protection==='legacy_explicit'?
+    tr('旧版显式基准 · ','Legacy explicit lock · '):tr('基准已锁定 · ','Baseline locked · ');
+  $('baselineId').textContent=pinned?lockLabel+short(editorBaseline.sha):'';
   $('guardHint').textContent=pinned?tr('更换仓库、分支或受保护名称前，请先解除锁定。','Unlock before changing the repository, branch or protected names.'):
     tr('保存主定理后运行一次审计。在「验证历史 → 证明审计」中选择可信的通过记录，锁定为基准。','Save your main theorems and run an audit. In History → Proof audit, lock a trusted passing run as the baseline.');
   if(event?.target!==$('allowedAxioms')) $('allowedFields').hidden=ax==='off' && $('allowedAxioms').value===defaultAxioms;
@@ -840,7 +858,10 @@ function showProofSettings(event) {
     ax==='off' && coverage==='report'?tr('仅报告','Report only'):tr('已配置','Configured');
 }
 function editProofSettings(p) {
-  editorBaseline=p?.proof_baseline||null;
+  editorBaseline=p?.proof_baseline?{...p.proof_baseline,parent:p.baseline_parent,protection:p.baseline_protection}:null;
+  $('baselineHistory').open=false;
+  $('baselineHistory').hidden=!p?.baseline_parent;
+  $('baselineEvents').replaceChildren();
   $('proofSettings').open=false;
   $('axiomPolicy').value=p?.axiom_policy||'off';
   $('allowedAxioms').value=p?.allowed_axioms??defaultAxioms;
@@ -864,14 +885,42 @@ function validateProofSettings(data) {
     fail('requiredModules',tr('请至少填写一个必审模块。','Enter at least one required module.'));
 }
 $('proofSettings').oninput=showProofSettings;
+async function loadBaseline(id) {
+  const res=await fetch('/api/baseline?id='+encodeURIComponent(id),{signal:AbortSignal.timeout(10000)});
+  const data=await res.json();
+  if(res.status===401) lock(tr('登录已过期，请重新登录','Session expired. Sign in again.'));
+  if(!res.ok) throw Error(localizeError(data.error));
+  return data;
+}
+$('baselineHistory').ontoggle=async()=>{
+  if(!$('baselineHistory').open) return;
+  const id=editing, el=$('baselineEvents');
+  el.textContent=tr('读取中…','Loading…');
+  try {
+    const {history}=await loadBaseline(id);
+    if(editing!==id || !$('baselineHistory').open) return;
+    const labels={lock:tr('锁定','Lock'),unlock:tr('解除锁定','Unlock'),
+      replace:tr('更换','Replace'),restore:tr('恢复','Restore')};
+    el.replaceChildren();
+    if(!history.length) el.textContent=tr('旧版基准没有审批记录。','This legacy lock has no approval record.');
+    for(const item of history.reverse()) {
+      const line=document.createElement('code');
+      line.textContent=new Date(item.timestamp*1000).toLocaleString()+' · '+labels[item.action]+' · '+
+        short(item.parent_id)+' → '+short(item.revision_id)+' · '+item.actor+' · '+item.reason+
+        item.changes.map(c=>'\n'+c.name+' · '+short(c.before)+' → '+short(c.after)).join('');
+      el.append(line);
+    }
+  } catch(err) { if(editing===id) el.textContent=err.message; }
+};
 $('unlockBaseline').onclick=async()=>{
   const id=editing, baseline=editorBaseline;
   if(!baseline || !confirm(tr('立即解除基准锁定？后续审计只检查声明是否存在，直到重新锁定基准。','Unlock this baseline now? Future audits will only check declaration presence until a new baseline is locked.')+'\n'+baseline.sha)) return;
   $('unlockBaseline').disabled=$('saveProject').disabled=true;
   try {
-    await post('baseline',{id,action:'unlock',run_id:baseline.run_id});
+    await post('baseline',{id,action:'unlock',run_id:baseline.run_id,expected_parent:baseline.parent});
     if(editing===id && editorBaseline===baseline) {
       editorBaseline=null;
+      $('baselineHistory').open=false;
       $('formError').textContent='';
       showProofSettings();
     }
@@ -1929,7 +1978,7 @@ function proofPanel(audit,run) {
   const pinned=project?.proof_baseline;
   const names=proofNames(project?.main_theorems),defs=proofNames(project?.protected_definitions);
   const statements=audit.statements||[];
-  const canLock=!pinned && run.state==='PASS' && audit.ok && names.length &&
+  const canLock=run.state==='PASS' && audit.ok && run.options?.mode!=='quick' && names.length &&
     names.length+defs.length===statements.length && statements.every(row=>
       (row.kind==='theorem'?names:defs).includes(row.name));
   const issues=violations||[], blocked=a.blocked||[];
@@ -1946,8 +1995,9 @@ function proofPanel(audit,run) {
     (watched?'<div id="guardChanges"><div class="proofHeading"><b>'+tr('受保护声明','Protected declarations')+' · '+watched+'</b>'+
       (g.baseline_sha?'<span>'+tr('对比基准 ','Compared with ')+esc(short(g.baseline_sha))+'</span>':'')+
       (livePin?'<span class="proofGood">'+icon('lock')+tr('当前基准','Current baseline')+'</span>':
-        canLock?'<button class="outline" id="lockBaseline">'+icon('lock')+tr('锁定为基准','Lock as baseline')+'</button>':'')+
-      '</div><p id="baselineError" class="error" role="alert"></p>'+guardChanges(g)+'</div>':'')+
+        canLock?'<button class="outline" id="lockBaseline" data-parent="'+esc(project.baseline_parent||'')+'">'+icon('lock')+
+          (pinned?tr('审阅新基准','Review replacement'):tr('锁定为基准','Lock as baseline'))+'</button>':'')+
+      '</div><p id="baselineError" class="error" role="alert"></p><div id="baselineReview"></div>'+guardChanges(g)+'</div>':'')+
     '<details id="axiomReport"'+(blocked.length||a.missing_theorems?.length?' open':'')+'><summary>'+
       tr('公理白名单','Axiom allowlist')+' · '+axScope[a.policy]+'<span'+(blocked.length?' class="danger"':'')+'>'+
       (blocked.length?tr('未获准 ','Blocked ')+blocked.length:tr('使用 ','Used ')+a.used.length)+'</span></summary>'+
@@ -1971,17 +2021,44 @@ $('auditSection').addEventListener('click',async event=>{
   const button=event.target.closest('#lockBaseline');
   if(!button || button.disabled) return;
   const run=detailRun, project=rows.find(p=>p.repo===run.repo && p.branch===run.branch);
-  if(!project || project.proof_baseline) {
-    $('baselineError').textContent=localizeError('Baseline changed. Refresh and try again.');
+  const parent=button.dataset.parent||null, pinned=project?.proof_baseline;
+  const stale=localizeError('Baseline changed. Refresh and try again.');
+  if(!project || parent!==project.baseline_parent) {
+    $('baselineError').textContent=stale;
     return;
   }
-  if(!confirm(tr('将本次声明锁定为可信基准？以后验证发现声明缺失或发生变化时将失败。','Trust these declarations as the baseline? Missing or changed declarations will fail future audits.')+
-    '\n'+run.repo+' · '+run.branch+'\n'+run.sha+'\n\n'+run.audit.statements.map(s=>s.name).join('\n'))) return;
-  button.disabled=true;
+  const review=$('baselineReview');
+  $('baselineError').textContent='';
   try {
-    const result=await post('baseline',{id:project.id,run_id:run.id,action:'lock'});
+    if(pinned && !$('baselineReason')) {
+      button.disabled=true;
+      const {active,expected_parent}=await loadBaseline(project.id);
+      if(detailRun!==run || !button.isConnected) return;
+      if(!active || parent!==expected_parent) throw Error(stale);
+      const changes=run.audit.statements.map(after=>{
+        const before=active.statements.find(row=>row.name===after.name && row.kind===after.kind);
+        return {name:after.name,kind:after.kind,before,after,
+          status:before?.fingerprint===after.fingerprint?'unchanged':'changed'};
+      });
+      review.innerHTML='<b>'+tr('更换基准','Replace baseline')+' · '+esc(short(active.sha))+' → '+esc(short(run.sha))+
+        '</b>'+guardChanges({changes,baseline_sha:active.sha})+
+        '<label>'+tr('更换原因','Reason for replacement')+'<input id="baselineReason" maxlength="512" required></label>';
+      button.textContent=tr('确认更换基准','Confirm replacement');
+      button.disabled=false;
+      $('baselineReason').focus();
+      return;
+    }
+    const data={id:project.id,run_id:run.id,action:pinned?'replace':'lock',expected_parent:parent};
+    if(pinned) {
+      data.reason=$('baselineReason').value.trim();
+      if(!data.reason) { $('baselineReason').value=''; $('baselineReason').reportValidity(); return; }
+    } else if(!confirm(tr('将本次声明锁定为可信基准？以后验证发现声明缺失或发生变化时将失败。','Trust these declarations as the baseline? Missing or changed declarations will fail future audits.')+
+      '\n'+run.repo+' · '+run.branch+'\n'+run.sha+'\n\n'+run.audit.statements.map(s=>s.name).join('\n'))) return;
+    button.disabled=true;
+    const result=await post('baseline',data);
     const p=rows.find(row=>row.id===project.id);
-    if(p) p.proof_baseline=result.proof_baseline;
+    if(p) Object.assign(p,result);
+    review.replaceChildren();
     if(detailRun===run && button.isConnected) {
       $('baselineError').textContent='';
       const label=document.createElement('span');
